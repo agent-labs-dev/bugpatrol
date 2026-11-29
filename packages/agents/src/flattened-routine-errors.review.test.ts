@@ -72,7 +72,12 @@ it.each(['home', 'settings'])('keeps only replayable %s errors when a routine ch
         severity: 'major',
         error: `${screen} failed to load`,
       });
-    expect(Boolean(report.isError), 'only retained parent steps are replayable evidence').toBe(screen === 'home');
+    // The report stays either way; only an error that a replay of the retained steps shows is kept as its check.
+    expect(report.isError).toBeFalsy();
+    const [candidate] = await workspace.readCandidates(record.id);
+    expect(candidate?.evidence.bug, 'only retained parent steps are replayable evidence').toEqual(
+      screen === 'home' ? undefined : { error: 'settings failed to load' },
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }
