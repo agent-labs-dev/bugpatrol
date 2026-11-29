@@ -305,13 +305,22 @@ describe('explorer, replay, and judge', () => {
           severity: 'major',
           ...bug,
         });
-      // Each part of the check must hold on the screen that the explorer looked at last.
-      expect((await report({ shows: 'Saved' })).isError).toBe(true);
-      expect((await report({ lacks: 'Save' })).isError).toBe(true);
-      expect((await report({ error: 'ReferenceError' })).isError).toBe(true);
-      expect((await pendingCandidates(f.session, [f.session.sessionId])).length).toBe(0);
+      // A part that does not hold on the screen that the explorer looked at last is left out, and the report stays.
+      const refused = await report({
+        title: 'Save shows no confirmation',
+        shows: 'Saved',
+        lacks: 'Save',
+        error: 'ReferenceError',
+      });
+      expect(refused.isError).toBeFalsy();
+      expect(refused.content[0]).toMatchObject({
+        text: expect.stringContaining('Without a replay check, because the screen does not show "Saved"'),
+      });
+      const [unchecked] = await pendingCandidates(f.session, [f.session.sessionId]);
+      expect(unchecked!.evidence.bug).toBeUndefined();
+      expect(unchecked!.detail).toContain('did not hold on the last screen');
       await report({ shows: 'Save', lacks: 'Saved', error: 'save is not a function' });
-      const candidate = (await pendingCandidates(f.session, [f.session.sessionId]))[0]!;
+      const candidate = (await pendingCandidates(f.session, [f.session.sessionId])).find((item) => item.evidence.bug)!;
       await run(judgeTools(f.session, [f.session.sessionId], 'fake-judge'), 'file_issue', {
         candidate_ids: [candidate.id],
         title: 'Save in settings does nothing',
@@ -347,10 +356,16 @@ describe('explorer, replay, and judge', () => {
           severity: 'major',
           error: 'useZero must be used within a ZeroProvider',
         });
-      expect((await report()).isError).toBeFalsy();
-      // A new flow replays none of the steps before it, so the error is no longer in reach.
+      await report();
+      expect((await f.workspace.readCandidates(f.session.sessionId)).at(-1)!.evidence.bug).toEqual({
+        error: 'useZero must be used within a ZeroProvider',
+      });
+      // A new flow replays none of the steps before it, so the error is no longer in reach: the report goes on without it.
       f.session.startFlow();
-      expect((await report()).isError).toBe(true);
+      const unchecked = await report();
+      expect(unchecked.isError).toBeFalsy();
+      expect(unchecked.content[0]).toMatchObject({ text: expect.stringContaining('Without a replay check') });
+      expect((await f.workspace.readCandidates(f.session.sessionId)).at(-1)!.evidence.bug).toBeUndefined();
     } finally {
       await rm(f.root, { recursive: true, force: true });
     }
@@ -379,8 +394,12 @@ describe('explorer, replay, and judge', () => {
           severity: 'minor',
           error,
         });
-      expect((await report('settings failed to load')).isError).toBe(true);
-      expect((await report('focus trap missing')).isError).toBeFalsy();
+      const lastBug = async () => (await f.workspace.readCandidates(f.session.sessionId)).at(-1)!.evidence.bug;
+      // The error of the dropped detour is left out of the check, and the report stays.
+      await report('settings failed to load');
+      expect(await lastBug()).toBeUndefined();
+      await report('focus trap missing');
+      expect(await lastBug()).toEqual({ error: 'focus trap missing' });
     } finally {
       await rm(f.root, { recursive: true, force: true });
     }
@@ -403,17 +422,21 @@ describe('explorer, replay, and judge', () => {
       f.screens.home!.consoleErrors = ['Error: tab failed'];
       await run(tools, 'press', { key: 'Tab' });
       f.screens.home!.consoleErrors = [];
-      // The failed press is no step of the trail, so no replay shows its error.
-      expect((await report('tab failed')).isError).toBe(true);
+      const lastBug = async () => (await f.workspace.readCandidates(f.session.sessionId)).at(-1)!.evidence.bug;
+      // The failed press is no step of the trail, so no replay shows its error: the check is left out.
+      await report('tab failed');
+      expect(await lastBug()).toBeUndefined();
       f.screens.settings!.consoleErrors = ['Error: settings failed to load'];
       await run(tools, 'tap', { ref: 'e1' });
       f.screens.settings!.consoleErrors = [];
       await run(tools, 'save_routine', { id: 'flow', description: 'Open the settings' });
-      expect((await report('settings failed to load')).isError).toBeFalsy();
+      await report('settings failed to load');
+      expect(await lastBug()).toEqual({ error: 'settings failed to load' });
       await run(tools, 'press', { key: 'Escape' });
       // Saved again under its own id, the routine holds only the press.
       await run(tools, 'save_routine', { id: 'flow', description: 'Press escape' });
-      expect((await report('settings failed to load')).isError).toBe(true);
+      await report('settings failed to load');
+      expect(await lastBug()).toBeUndefined();
     } finally {
       await rm(f.root, { recursive: true, force: true });
     }
