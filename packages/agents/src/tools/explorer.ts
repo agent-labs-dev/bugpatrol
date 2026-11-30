@@ -1366,18 +1366,20 @@ export function explorerTools(
         ? 'Report a product bug in the last exchange for judge review. Name how a replay can tell that the bug ' +
           'shows, with no one looking, in one or more of: shows (text in the response only while the bug is there), ' +
           'lacks (text that the response should have and lacks), error (part of a network error that you saw). ' +
-          'Bugpatrol checks each against the last exchange. Without them, a fix of the bug cannot be proven by a replay.'
+          'Bugpatrol checks each against the last exchange. One that does not hold is left out and the report goes ' +
+          'on without it, so a fix of the bug cannot be proven by a replay.'
         : cli
           ? "Report a visible product bug for judge review. screen_id is the id you gave record_screen for the screen you are on, or 'unrecorded'. " +
             'Name how a replay can tell that the bug shows, with no one looking, in one or both of: shows (text in the ' +
             'terminal only while the bug is there, like "NaN", an error message or a line of a stack trace), lacks ' +
-            '(text that the terminal should show and lacks). Bugpatrol checks each against this terminal. Without ' +
-            'them, a fix of the bug cannot be proven by a replay.'
+            '(text that the terminal should show and lacks). Bugpatrol checks each against this terminal. One that ' +
+            'does not hold is left out and the report goes on without it, so a fix of the bug cannot be proven by a replay.'
           : "Report a visible product bug for judge review. screen_id is the id you gave record_screen for the screen you are on, or 'unrecorded'. " +
             'Name how a replay can tell that the bug shows, with no one looking, in one or more of: shows (text on this ' +
             'screen only while the bug is there, like "NaN" or an error message), lacks (text that this screen should ' +
             'have and lacks), error (part of a console or network error that you saw). Bugpatrol checks each against ' +
-            'this screen. Without them, a fix of the bug cannot be proven by a replay.',
+            'this screen. One that does not hold on it is left out and the report goes on without it, so a fix of ' +
+            'the bug cannot be proven by a replay.',
       inputSchema: schema(
         {
           ...(api ? {} : { screen_id: string }),
@@ -1385,10 +1387,25 @@ export function explorerTools(
           what_is_wrong: string,
           expected: string,
           severity: { type: 'string', enum: ['cosmetic', 'minor', 'major', 'critical'] },
-          shows: string,
-          lacks: string,
+          shows: {
+            type: 'string',
+            description: api
+              ? 'Text copied exactly from the last response that is there only while the bug is there. Not a description of the problem.'
+              : `Text copied exactly from ${cli ? 'the terminal' : 'the screen you are on'} that is there only while the bug is there. Not a description of the problem.`,
+          },
+          lacks: {
+            type: 'string',
+            description: `Text copied exactly that ${api ? 'the response' : cli ? 'the terminal' : 'the screen'} should have and lacks.`,
+          },
           // A terminal app has no console or network errors: what it writes to stderr is on the terminal.
-          ...(cli ? {} : { error: string }),
+          ...(cli
+            ? {}
+            : {
+                error: {
+                  type: 'string',
+                  description: 'Part of a console or network error that you saw, copied exactly.',
+                },
+              }),
           ...(api
             ? { rule: { type: 'string', enum: API_RULES, description: 'The API rule that the bug breaks.' } }
             : {}),
@@ -1418,9 +1435,19 @@ export function explorerTools(
         }
         const observation = session.lastObservation!;
         const redactedObservation = session.vars.redact(observation) as Observation;
-        const misses = bugMisses(bug, redactedObservation, session.vars.redact(session.errorsInReplay()) as string[]);
-        if (misses.length)
-          return { ...text(`Not reported: ${misses.join(', and ')}. Fix or leave out that part.`), isError: true };
+        const errors = session.vars.redact(session.errorsInReplay()) as string[];
+        // A part that does not hold on the last screen cannot prove a fix by replay, but the problem was seen:
+        // the report goes to the judge without that part, and the judge is told. Refusing it would lose the
+        // report, since after the step budget the explorer can no longer look at the screen it meant.
+        const dropped: string[] = [];
+        for (const key of ['shows', 'lacks', 'error'] as const) {
+          if (!bug[key]) continue;
+          const misses = bugMisses({ [key]: bug[key] }, redactedObservation, errors);
+          if (!misses.length) continue;
+          dropped.push(...misses);
+          delete bug[key];
+        }
+        const unchecked = dropped.length ? ` Without a replay check, because ${dropped.join(', and ')}.` : '';
         const requested = arg(input, 'screen_id');
         const known = (await session.workspace.readAppMap())?.screens.some((screen) => screen.id === requested);
         const screenId = known ? requested : currentScreenId(session);
@@ -1441,6 +1468,9 @@ export function explorerTools(
             [
               arg(input, 'what_is_wrong'),
               `Expected: ${arg(input, 'expected')}`,
+              ...(dropped.length
+                ? [`The explorer's replay check did not hold on the last screen: ${dropped.join('; ')}.`]
+                : []),
               ...(api ? [declaredStatuses(session, api)] : []),
             ]
               .filter(Boolean)
@@ -1470,7 +1500,7 @@ export function explorerTools(
         }
         await session.workspace.appendCandidate(session.sessionId, candidate);
         session.emit({ kind: 'candidate', summary: title, capture: session.lastCapture });
-        return text(`Reported ${candidate.id}: ${title}.${fallback}`);
+        return text(`Reported ${candidate.id}: ${title}.${fallback}${unchecked}`);
       },
     },
     {
