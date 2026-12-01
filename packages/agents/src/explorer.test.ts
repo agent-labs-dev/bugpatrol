@@ -1,4 +1,6 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fixtureSpecPath, startFixtureApi } from '@bugpatrol/api-fixture';
@@ -7,6 +9,7 @@ import { type EndpointKey, parseConfig, type RoutineStep } from '@bugpatrol/core
 import { createDriver } from '@bugpatrol/drivers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { explorerPrompt, explorerSystem, judgeReviewSystem, judgeSystem } from './prompts.js';
+import { replaySteps } from './replay.js';
 import { runExplorer, wasBlocked } from './roles/explorer.js';
 import { AgentSession } from './session.js';
 import { runSweep } from './sweep.js';
@@ -443,6 +446,213 @@ describe('the api explorer', () => {
       { url: '/items/{{RESPONSE_ID}}' },
       { url: '/items/Gamma' },
       { url: '/items/{{RESPONSE_ID}}?force=1' },
+    ]);
+  });
+
+  it('captures a head-minted id first seen under another id field name and replays cleanly on base', async () => {
+    let activeThreadId = 'thrd_head_1';
+    const hits: string[] = [];
+    const server = createServer((req, res) => {
+      const path = (req.url ?? '/').split('?')[0]!;
+      hits.push(`${req.method} ${path}`);
+      res.setHeader('Content-Type', 'application/json');
+      if (req.method === 'GET' && path === '/channels') {
+        res.end(
+          JSON.stringify({
+            result: { channels: [{ id: 'chan_1', room_thread_id: activeThreadId, name: 'general' }] },
+          }),
+        );
+        return;
+      }
+      const eventsMatch = /^\/threads\/([^/]+)\/events$/.exec(path);
+      if (req.method === 'GET' && eventsMatch) {
+        if (eventsMatch[1] !== activeThreadId) {
+          res.statusCode = 404;
+          res.end(JSON.stringify({ error: 'not found', thread_id: eventsMatch[1] }));
+          return;
+        }
+        res.end(JSON.stringify({ result: { events: [{ thread_id: activeThreadId }] } }));
+        return;
+      }
+      const msgMatch = /^\/threads\/([^/]+)\/chatroom\/messages$/.exec(path);
+      if (req.method === 'POST' && msgMatch) {
+        if (msgMatch[1] !== activeThreadId) {
+          res.statusCode = 404;
+          res.end(JSON.stringify({ error: 'not found' }));
+          return;
+        }
+        res.end(JSON.stringify({ result: { ok: true, thread_id: activeThreadId } }));
+        return;
+      }
+      res.statusCode = 404;
+      res.end(JSON.stringify({ error: 'unknown route' }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    closers.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const doc = {
+      openapi: '3.1.0',
+      paths: {
+        '/channels': { get: { responses: { '200': { description: 'ok' } } } },
+        '/threads/{thread_id}/events': { get: { responses: { '200': { description: 'ok' } } } },
+        '/threads/{thread_id}/chatroom/messages': { post: { responses: { '200': { description: 'ok' } } } },
+      },
+    };
+    const makeSession = async () => {
+      const config = parseConfig({
+        version: 1,
+        app: { platform: 'api', connect: { url, perMinute: 60_000 } },
+      });
+      const contract = buildContract(doc, config.app.connect);
+      const vars = new Vars();
+      const driver = createDriver(
+        config,
+        (value) => value,
+        (value) => vars.redact(value) as string,
+        root,
+        contract,
+      );
+      const workspace = new Workspace(root);
+      const record = await workspace.startSession('explorer');
+      const session = new AgentSession(root, config, vars, record.id, 'explorer', driver);
+      const tools = explorerTools(session);
+      const run = async (name: string, input: Record<string, unknown>) => {
+        const result = await tools.find((tool) => tool.name === name)!.run(input);
+        return { ...result, text: result.content.map((part) => (part.type === 'text' ? part.text : '')).join('\n') };
+      };
+      return { workspace, session, run };
+    };
+
+    const head = await makeSession();
+    await head.run('request', { method: 'GET', url: '/channels' });
+    await head.run('request', {
+      method: 'GET',
+      url: '/threads/thrd_head_1/events',
+      capture: { RESPONSE_THREAD_ID: '/result/events/0/thread_id' },
+    });
+    await head.run('request', {
+      method: 'POST',
+      url: '/threads/{{RESPONSE_THREAD_ID}}/chatroom/messages',
+      body: '{"text":"hi"}',
+    });
+    await head.run('report_bug', {
+      title: 'Message post returns wrong shape',
+      what_is_wrong: 'Unexpected payload',
+      expected: 'Expected payload',
+      severity: 'minor',
+    });
+
+    const candidates = await head.workspace.readCandidates(head.session.sessionId);
+    const steps = candidates[0]!.evidence.steps ?? [];
+    expect(steps).toMatchObject([
+      { method: 'GET', url: '/channels', capture: { RESPONSE_THREAD_ID_2: '/result/channels/0/room_thread_id' } },
+      {
+        method: 'GET',
+        url: '/threads/{{RESPONSE_THREAD_ID_2}}/events',
+        capture: { RESPONSE_THREAD_ID: '/result/events/0/thread_id' },
+      },
+      { method: 'POST', url: '/threads/{{RESPONSE_THREAD_ID}}/chatroom/messages' },
+    ]);
+
+    // Replay the recorded steps against a base build that mints a different thread id.
+    hits.length = 0;
+    activeThreadId = 'thrd_base_9';
+    const base = await makeSession();
+    const replayed = await replaySteps(base.session, steps, { captureDependenciesOnly: true });
+    expect(replayed.ok).toBe(true);
+    expect(hits).toEqual([
+      'GET /channels',
+      'GET /threads/thrd_base_9/events',
+      'POST /threads/thrd_base_9/chatroom/messages',
+    ]);
+  });
+
+  it('ranks id field matches, supports camelCase and id arrays, and ignores non-id fields and error responses', async () => {
+    const server = createServer((req, res) => {
+      const path = (req.url ?? '/').split('?')[0]!;
+      res.setHeader('Content-Type', 'application/json');
+      if (req.method === 'GET' && path === '/channels') {
+        res.end(
+          JSON.stringify({
+            result: {
+              parent_id: 'thrd_parent',
+              roomThreadId: 'thrd_camel',
+              roomThreadIDs: ['thrd_arr'],
+              valid: 'val_nonid',
+              status: 'stat_nonid',
+              tags: ['tag_nonid'],
+              items: [{ parent_id: 'thrd_prio', room_thread_id: 'thrd_prio' }],
+            },
+          }),
+        );
+        return;
+      }
+      if (path === '/threads/thrd_404/events') {
+        res.statusCode = 404;
+        res.end(JSON.stringify({ error: 'missing', thread_id: 'thrd_404' }));
+        return;
+      }
+      res.end(JSON.stringify({ result: { ok: true } }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    closers.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const doc = {
+      openapi: '3.1.0',
+      paths: {
+        '/channels': { get: { responses: { '200': { description: 'ok' } } } },
+        '/threads/{thread_id}/events': { get: { responses: { '200': { description: 'ok' } } } },
+      },
+    };
+    const config = parseConfig({ version: 1, app: { platform: 'api', connect: { url, perMinute: 60_000 } } });
+    const contract = buildContract(doc, config.app.connect);
+    const vars = new Vars();
+    const driver = createDriver(
+      config,
+      (value) => value,
+      (value) => vars.redact(value) as string,
+      root,
+      contract,
+    );
+    const workspace = new Workspace(root);
+    const record = await workspace.startSession('explorer');
+    const session = new AgentSession(root, config, vars, record.id, 'explorer', driver);
+    const tools = explorerTools(session);
+    const run = async (name: string, input: Record<string, unknown>) =>
+      tools.find((tool) => tool.name === name)!.run(input);
+
+    await run('request', { method: 'GET', url: '/channels' });
+    await run('request', { method: 'GET', url: '/threads/thrd_404/events' });
+    await run('request', { method: 'GET', url: '/threads/thrd_camel/events' });
+    await run('request', { method: 'GET', url: '/threads/thrd_arr/events' });
+    await run('request', { method: 'GET', url: '/threads/thrd_parent/events' });
+    await run('request', { method: 'GET', url: '/threads/thrd_prio/events' });
+    await run('request', { method: 'GET', url: '/threads/val_nonid/events' });
+    await run('request', { method: 'GET', url: '/threads/stat_nonid/events' });
+    await run('request', { method: 'GET', url: '/threads/tag_nonid/events' });
+    await run('request', { method: 'GET', url: '/threads/thrd_404/events' });
+    await run('save_routine', { id: 'id-field-variants', description: 'Checks id capture ranking and filters' });
+
+    const steps = (await workspace.readRoutine('id-field-variants'))!.steps as RoutineStep[];
+    expect(steps).toMatchObject([
+      {
+        url: '/channels',
+        capture: {
+          RESPONSE_THREAD_ID: '/result/roomThreadId',
+          RESPONSE_THREAD_ID_2: '/result/roomThreadIDs/0',
+          RESPONSE_THREAD_ID_3: '/result/parent_id',
+          RESPONSE_THREAD_ID_4: '/result/items/0/room_thread_id',
+        },
+      },
+      { url: '/threads/thrd_404/events' },
+      { url: '/threads/{{RESPONSE_THREAD_ID}}/events' },
+      { url: '/threads/{{RESPONSE_THREAD_ID_2}}/events' },
+      { url: '/threads/{{RESPONSE_THREAD_ID_3}}/events' },
+      { url: '/threads/{{RESPONSE_THREAD_ID_4}}/events' },
+      { url: '/threads/val_nonid/events' },
+      { url: '/threads/stat_nonid/events' },
+      { url: '/threads/tag_nonid/events' },
+      { url: '/threads/thrd_404/events' },
     ]);
   });
 
