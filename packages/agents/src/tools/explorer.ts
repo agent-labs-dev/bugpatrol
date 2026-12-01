@@ -691,16 +691,28 @@ type RequestStep = Extract<RoutineStep, { kind: 'request' }>;
  * another build asks for an id that build never made. The response body is the
  * exchange's, redacted as the driver redacts a capture, so the pointer resolves on replay.
  */
-function captureEarlierIds(session: AgentSession, contract: Contract, url: string, step: RequestStep): RequestStep {
+function captureEarlierIds(
+  session: AgentSession,
+  contract: Contract,
+  url: string,
+  step: RequestStep,
+): { recorded: RequestStep; apply: () => void } {
+  const noop = { recorded: step, apply: () => undefined };
   const endpoint = contract.match(step.method, url);
   const parts = /^([a-z][a-z0-9+.-]*:\/\/[^/?#]*)?([^?#]*)(.*)$/is.exec(step.url);
-  if (!endpoint || !parts) return step;
+  if (!endpoint || !parts) return noop;
   const template = endpoint.template.split('/');
   const segments = (parts[2] ?? '').split('/');
-  if (template.length !== segments.length) return step;
+  if (template.length !== segments.length) return noop;
   // The first response that holds the id is the one that made it.
   const earlier = pendingRequests(session) as RequestStep[];
-  const taken = new Set([...session.vars.names(), ...earlier.flatMap((item) => Object.keys(item.capture ?? {}))]);
+  const taken = new Set([
+    ...session.vars.names(),
+    ...earlier.flatMap((item) => Object.keys(item.capture ?? {})),
+    ...Object.keys(step.capture ?? {}),
+  ]);
+  const pendingCaptures = new Map<RequestStep, Record<string, string>>();
+  const newVars: Record<string, string> = {};
   for (const [index, name] of template.entries()) {
     const param = /^\{([^{}]+)\}$/.exec(name)?.[1];
     const segment = segments[index]!;
@@ -708,10 +720,12 @@ function captureEarlierIds(session: AgentSession, contract: Contract, url: strin
     if (!param || segment.includes('{{') || segment.includes('%')) continue;
     for (const [sourceIndex, source] of earlier.entries()) {
       const exchange = responses.get(source)?.observation.capture;
-      const body = exchange?.kind === 'http' ? exchange.exchange?.response?.body : undefined;
+      const response = exchange?.kind === 'http' ? exchange.exchange?.response : undefined;
+      const body = response && response.status >= 200 && response.status < 400 ? response.body : undefined;
       const pointer = body === undefined ? undefined : idPointer(parseJson(body), param, segment);
       if (pointer === undefined) continue;
-      let capture = Object.entries(source.capture ?? {}).find(([, at]) => at === pointer)?.[0];
+      const sourceCaptures = { ...source.capture, ...pendingCaptures.get(source) };
+      let capture = Object.entries(sourceCaptures).find(([, at]) => at === pointer)?.[0];
       // A later request may reuse the same capture name and overwrite its
       // value. Keep a fresh name for this earlier response in that case.
       if (capture && earlier.slice(sourceIndex + 1).some((later) => capture! in (later.capture ?? {}))) {
@@ -722,14 +736,22 @@ function captureEarlierIds(session: AgentSession, contract: Contract, url: strin
         capture = base;
         for (let n = 2; taken.has(capture); n++) capture = `${base}_${n}`;
         taken.add(capture);
-        source.capture = { ...source.capture, [capture]: pointer };
-        session.vars.capture({ [capture]: segment });
+        pendingCaptures.set(source, { ...pendingCaptures.get(source), [capture]: pointer });
+        newVars[capture] = segment;
       }
       segments[index] = `{{${capture}}}`;
       break;
     }
   }
-  return { ...step, url: `${parts[1] ?? ''}${segments.join('/')}${parts[3] ?? ''}` };
+  return {
+    recorded: { ...step, url: `${parts[1] ?? ''}${segments.join('/')}${parts[3] ?? ''}` },
+    apply: () => {
+      for (const [source, added] of pendingCaptures) {
+        source.capture = { ...source.capture, ...added };
+      }
+      if (Object.keys(newVars).length) session.vars.capture(newVars);
+    },
+  };
 }
 
 function parseJson(text: string): unknown {
@@ -740,22 +762,65 @@ function parseJson(text: string): unknown {
   }
 }
 
+function normalizeKey(name: string): string {
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z](?!$))/g, '$1_$2')
+    .replace(/-/g, '_')
+    .toLowerCase();
+}
+
+function isIdKey(normalized: string): boolean {
+  return /(?:^|_)(?:id|uuid|guid)$/.test(normalized);
+}
+
 /**
- * The JSON pointer of the first id in `value`, in document order, that reads as
- * `wanted`. An id is a property named as the path parameter, or `id`, as the
- * sweep reads the id of a create or a list: a status or a name that happens to
- * equal the segment is not where it came from.
+ * How closely an object property name matches `param` as an identifier field:
+ * 1 = exact/normalized param match or `id`;
+ * 2 = qualified suffix of `param` (e.g. `room_thread_id` for `thread_id` or `id`);
+ * 3 = any other id-named field (e.g. `parent_id`, `thread_uuid`);
+ * 0 = not an id field (e.g. `name`, `status`, `valid`).
  */
-function idPointer(value: unknown, param: string, wanted: string, at = ''): string | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-  for (const [key, item] of Object.entries(value)) {
-    const pointer = `${at}/${key.replaceAll('~', '~0').replaceAll('/', '~1')}`;
-    const scalar = typeof item === 'string' || typeof item === 'number';
-    if (scalar && !Array.isArray(value) && (key === param || key === 'id') && String(item) === wanted) return pointer;
-    const found = idPointer(item, param, wanted, pointer);
-    if (found !== undefined) return found;
-  }
-  return undefined;
+function idKeyRank(key: string, param: string, arrayItem = false): 0 | 1 | 2 | 3 {
+  const normKey = normalizeKey(key);
+  const normParam = normalizeKey(param);
+  const candidate = arrayItem ? normKey.replace(/(?:^|_)(?:ids|uuids|guids)$/, (m) => m.slice(0, -1)) : normKey;
+  if (!arrayItem && (key === param || candidate === normParam || candidate === 'id')) return 1;
+  if (arrayItem && (normKey === `${normParam}s` || candidate === normParam || candidate === 'id')) return 1;
+  if (normParam && (candidate.endsWith(`_${normParam}`) || (arrayItem && normKey.endsWith(`_${normParam}s`)))) return 2;
+  if (isIdKey(candidate)) return 3;
+  return 0;
+}
+
+/**
+ * The JSON pointer of the best id in `value` that reads as `wanted`, breaking
+ * ties in document order. An id is a property named as the path parameter, `id`,
+ * a qualified suffix of the parameter (such as `room_thread_id` for `thread_id`),
+ * or another id-named property (such as `parent_id` or `thread_ids[0]`): a status
+ * or a name that happens to equal the segment is not where it came from.
+ */
+function idPointer(value: unknown, param: string, wanted: string): string | undefined {
+  let best: { rank: number; pointer: string } | undefined;
+  const walk = (node: unknown, at: string, arrayKey?: string): boolean => {
+    if (!node || typeof node !== 'object') return false;
+    const isArr = Array.isArray(node);
+    for (const [key, item] of Object.entries(node)) {
+      const pointer = `${at}/${key.replaceAll('~', '~0').replaceAll('/', '~1')}`;
+      const scalar = typeof item === 'string' || typeof item === 'number';
+      if (scalar && item !== '[redacted]' && String(item) === wanted) {
+        const rank = isArr ? (arrayKey ? idKeyRank(arrayKey, param, true) : 0) : idKeyRank(key, param, false);
+        if (rank > 0 && (!best || rank < best.rank)) {
+          best = { rank, pointer };
+          if (rank === 1) return true;
+        }
+      } else if (item && typeof item === 'object') {
+        if (walk(item, pointer, !isArr && Array.isArray(item) ? key : undefined)) return true;
+      }
+    }
+    return false;
+  };
+  walk(value, '');
+  return best?.pointer;
 }
 
 /**
@@ -857,7 +922,7 @@ export function explorerTools(
                   type: 'object',
                   additionalProperties: string,
                   description:
-                    'Map RESPONSE_NAME variables to JSON pointers in the response, e.g. {RESPONSE_THREAD_ID: "/result/id"}. Use explicit {{RESPONSE_NAME}} placeholders in later URLs/bodies. A path parameter that holds an id an earlier response of the routine gave (a property named as the parameter, or id) is recorded as a capture of that response; any other literal remains literal on replay. Credential fields cannot be captured.',
+                    'Map RESPONSE_NAME variables to JSON pointers in the response, e.g. {RESPONSE_THREAD_ID: "/result/id"}. Use explicit {{RESPONSE_NAME}} placeholders in later URLs/bodies. A path parameter that holds an id an earlier response of the routine gave (a property named as the parameter, id, or another id field) is recorded as a capture of that response; any other literal remains literal on replay. Credential fields cannot be captured.',
                 },
                 case: {
                   type: 'string',
@@ -895,12 +960,13 @@ export function explorerTools(
                 body: parsed.body === undefined ? undefined : session.vars.resolve(parsed.body),
               };
               const length = session.trail.length;
-              const recorded = captureEarlierIds(session, api.policy.contract, action.url, {
+              const { recorded, apply } = captureEarlierIds(session, api.policy.contract, action.url, {
                 kind: 'request',
                 ...resolved,
               });
               const result = await act(session, action, recorded);
               if (result.isError || session.trail.length === length) return result;
+              apply();
               const named = id ?? (parsed.as === 'other' ? 'other-user' : 'ok');
               responses.set(session.trail.at(-1)!, {
                 observation: session.lastObservation!,
