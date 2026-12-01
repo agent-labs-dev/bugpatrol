@@ -695,7 +695,7 @@ function renderUsage(usage) {
         ])
       : el('p', {
           class: 'empty',
-          text: 'No token usage yet. The API agents, claude (--output-format json), and codex (--json) report their tokens.',
+          text: 'No token usage yet. The API agents, claude (--output-format stream-json), and codex (--json) report their tokens.',
         }),
   ]);
 }

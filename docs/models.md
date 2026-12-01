@@ -68,7 +68,7 @@ agents:
   fixer:
     use:
       runtime: cli
-      command: claude -p --output-format json --permission-mode auto --model claude-opus-5-5
+      command: claude -p --output-format stream-json --verbose --permission-mode auto --model claude-opus-5-5
 ```
 
 The [presets](../packages/core/src/config/agents.ts) show the full command for each CLI and role.
@@ -105,10 +105,10 @@ agents:
   judge:
     use:
       runtime: cli
-      command: claude -p --output-format json --model sonnet --tools '' --mcp-config {mcp} --strict-mcp-config --allowedTools mcp__bugpatrol
+      command: claude -p --output-format stream-json --verbose --model sonnet --tools '' --mcp-config {mcp} --strict-mcp-config --allowedTools mcp__bugpatrol
 ```
 
-Keep `--output-format json` for `claude` and `--json` for `codex`. With these flags, the CLI reports its token usage, and the dashboard shows it. Without them, the dashboard shows no tokens for that agent.
+Keep `--output-format stream-json --verbose` for `claude` and `--json` for `codex`. With these flags, the CLI reports its token usage, and the dashboard shows it. Without them, the dashboard shows no tokens for that agent.
 
 ### An API key
 
