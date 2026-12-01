@@ -61,7 +61,7 @@ export async function observeDom(page: Page): Promise<UiElement[]> {
       return parts.join(' > ');
     };
 
-    const trim = (value: string | null | undefined) => value?.trim().replace(/\s+/g, ' ').slice(0, 80) ?? '';
+    const trim = (value: string | null | undefined) => value?.trim().replace(/\s+/g, ' ') ?? '';
     const implicitRole = (tag: string, type: string | undefined): string => {
       const roles: Record<string, string> = {
         a: 'link',

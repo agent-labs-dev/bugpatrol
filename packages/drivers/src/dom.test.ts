@@ -30,6 +30,7 @@ beforeAll(async () => {
     <button>Save</button>
     <h1>Dashboard</h1>
     <div role="button" aria-label="More options">...</div>
+    <button aria-label="Message from Nebula: Bug Patrol asked: Write a short email inviting our beta testers. Message from Nebula: Bug Patrol asked: Write a short email inviting our beta testers. Message from Nebula: Bug Patrol asked: Write a short email inviting our beta testers. Message from Nebula: Bug Patrol asked: Write a short email inviting our beta testers. Heard: done">Row</button>
   `);
 });
 
@@ -52,6 +53,13 @@ describe('DOM driver', () => {
     expect(elements.find((element) => element.name === 'Search things')?.role).toBe('textbox');
     expect(elements.find((element) => element.name === 'Dashboard')?.role).toBe('heading');
     for (const element of elements) expect(await page.locator(element.selector!).count()).toBe(1);
+  });
+
+  it('keeps the whole accessible name of a long label', async () => {
+    const elements = await observeDom(page);
+    const long = elements.find((element) => element.name.startsWith('Message from Nebula'));
+    expect(long?.name.length).toBeGreaterThan(300);
+    expect(long?.name.endsWith('Heard: done')).toBe(true);
   });
 
   it('resolves locators in priority order and marks point fallback degraded', async () => {
