@@ -161,6 +161,35 @@ describe('CLI token usage', () => {
     });
   });
 
+  it('answers with the turn before a background-task notification, and sums every turn of claude stream-json', () => {
+    const usage = (input: number, output: number) => ({ input_tokens: input, output_tokens: output });
+    const out = [
+      '{"type":"system","subtype":"init"}',
+      '{"type":"assistant","message":{"content":[{"type":"text","text":"READY"}]}}',
+      JSON.stringify({
+        type: 'result',
+        result: 'The report is wrong: the label is set in Settings.tsx.',
+        total_cost_usd: 0.005,
+        usage: usage(4, 283),
+        modelUsage: { 'claude-haiku-5-5': { inputTokens: 4, outputTokens: 283 } },
+      }),
+      '{"type":"system","subtype":"task_notification","status":"completed"}',
+      JSON.stringify({
+        type: 'result',
+        result: 'The background search finished and adds nothing.',
+        origin: { kind: 'task-notification' },
+        total_cost_usd: 0.006,
+        usage: usage(4, 46),
+        modelUsage: { 'claude-haiku-5-5': { inputTokens: 8, outputTokens: 329 } },
+      }),
+    ].join('\n');
+    expect(parseCliOutput(out, undefined)).toEqual({
+      text: 'The report is wrong: the label is set in Settings.tsx.',
+      model: 'claude-haiku-5-5',
+      tokens: { input: 8, output: 329, listCostUsd: 0.006 },
+    });
+  });
+
   it('adds up each turn of codex exec --json, and keeps only the message text', () => {
     const out = [
       '{"type":"thread.started","thread_id":"t"}',

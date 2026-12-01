@@ -18,8 +18,8 @@ export type CliAgent = (typeof CLI_AGENTS)[number];
 const PRESETS: Record<CliAgent, { tools: string; fixer: string }> = {
   claude: {
     tools:
-      "claude -p --output-format json --tools '' --mcp-config {mcp} --strict-mcp-config --allowedTools mcp__bugpatrol",
-    fixer: 'claude -p --output-format json --permission-mode auto',
+      "claude -p --output-format stream-json --verbose --tools '' --mcp-config {mcp} --strict-mcp-config --allowedTools mcp__bugpatrol",
+    fixer: 'claude -p --output-format stream-json --verbose --permission-mode auto',
   },
   // `-c` parses its value as TOML and keeps a bare URL as a string.
   // `--approve-for-me` is the codex auto mode, in the workspace-write sandbox.

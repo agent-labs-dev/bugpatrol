@@ -50,6 +50,39 @@ function displayLine(line: string): string {
   }
 }
 
+type ClaudeResult = {
+  type?: string;
+  result?: unknown;
+  usage?: unknown;
+  total_cost_usd?: unknown;
+  modelUsage?: Record<string, { inputTokens?: number; outputTokens?: number }>;
+  origin?: { kind?: string };
+};
+
+function claudeSummary(claude: ClaudeResult, tokens: TokenUsage | undefined): Parsed {
+  if (tokens && typeof claude.total_cost_usd === 'number') tokens.listCostUsd = claude.total_cost_usd;
+  const model = Object.entries(claude.modelUsage ?? {}).sort(
+    ([, a], [, b]) => (b.inputTokens ?? 0) + (b.outputTokens ?? 0) - ((a.inputTokens ?? 0) + (a.outputTokens ?? 0)),
+  )[0]?.[0];
+  return { text: typeof claude.result === 'string' ? claude.result : '', tokens, model };
+}
+
+/**
+ * `claude -p --output-format stream-json --verbose` prints a `result` event for
+ * each turn it runs. The first turn answers the prompt. A later one reacts to a
+ * background task that finished after the answer (`origin.kind` is
+ * `task-notification`), so it is not the answer: its text is dropped and only
+ * its usage counts. Each `usage` covers its own turn and sums to the run's
+ * usage. `total_cost_usd` and `modelUsage` already cover the whole session, so
+ * the last event holds them.
+ */
+function parseClaudeStream(first: ClaudeResult, results: ClaudeResult[]): Parsed {
+  const answer = results.find((r) => r.origin?.kind !== 'task-notification') ?? first;
+  let tokens: TokenUsage | undefined;
+  for (const r of results) tokens = addUsage(tokens, usageFrom(r.usage));
+  return claudeSummary({ ...(results.at(-1) ?? first), result: answer.result }, tokens);
+}
+
 function parseStructuredEvents(lines: string[]): Parsed {
   const text: string[] = [];
   const errors: string[] = [];
@@ -101,7 +134,8 @@ function parseStructuredEvents(lines: string[]): Parsed {
 /**
  * What a CLI printed: the text, and the token usage when the CLI reports it.
  * `claude -p --output-format json` prints one JSON object with the result and
- * its usage. `codex exec --json` prints one event on each line, with the usage
+ * its usage; `--output-format stream-json --verbose` prints one event on each
+ * line, with a `result` event for each turn. `codex exec --json` prints one event on each line, with the usage
  * on each `turn.completed`. `opencode run --format json` prints one event on
  * each line, with the text on each `text` event. Plain text has no usage.
  */
@@ -109,21 +143,8 @@ export function parseCliOutput(stdout: string, flavor: CliFlavor): Parsed {
   const trimmed = stdout.trim();
   if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
     try {
-      const claude = JSON.parse(trimmed) as {
-        result?: unknown;
-        usage?: unknown;
-        total_cost_usd?: unknown;
-        modelUsage?: Record<string, { inputTokens?: number; outputTokens?: number }>;
-      };
-      if (typeof claude.result === 'string' || claude.usage) {
-        const tokens = usageFrom(claude.usage);
-        if (tokens && typeof claude.total_cost_usd === 'number') tokens.listCostUsd = claude.total_cost_usd;
-        const model = Object.entries(claude.modelUsage ?? {}).sort(
-          ([, a], [, b]) =>
-            (b.inputTokens ?? 0) + (b.outputTokens ?? 0) - ((a.inputTokens ?? 0) + (a.outputTokens ?? 0)),
-        )[0]?.[0];
-        return { text: typeof claude.result === 'string' ? claude.result : '', tokens, model };
-      }
+      const claude = JSON.parse(trimmed) as ClaudeResult;
+      if (typeof claude.result === 'string' || claude.usage) return claudeSummary(claude, usageFrom(claude.usage));
     } catch {
       /* not one JSON object: read it line by line */
     }
@@ -133,11 +154,13 @@ export function parseCliOutput(stdout: string, flavor: CliFlavor): Parsed {
   const text: string[] = [];
   const lines = trimmed.split('\n');
   if (flavor === 'opencode') return parseStructuredEvents(lines);
+  const results: ClaudeResult[] = [];
   for (const line of lines) {
     if (startsLikeJson(line)) {
       try {
-        const event = JSON.parse(line) as { type?: string; usage?: unknown };
+        const event = JSON.parse(line) as ClaudeResult;
         events++;
+        if (event.type === 'result') results.push(event);
         if (event.type === 'turn.completed') tokens = addUsage(tokens, usageFrom(event.usage));
       } catch {
         /* a text line that starts with a brace */
@@ -146,6 +169,7 @@ export function parseCliOutput(stdout: string, flavor: CliFlavor): Parsed {
     const shown = displayLine(line);
     if (shown) text.push(shown);
   }
+  if (results[0]) return parseClaudeStream(results[0], results);
   return { text: events ? text.join('\n') : trimmed, tokens };
 }
 

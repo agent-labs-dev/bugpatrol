@@ -31,7 +31,7 @@ The dashboard shows the tokens that each agent used, so that you can control the
 | Runtime | Tokens |
 | --- | --- |
 | An API key (`runtime: model`) | From each API response |
-| `claude` | From `--output-format json`, with the model name and the list price |
+| `claude` | From `--output-format stream-json --verbose`, with the model name and the list price |
 | `codex` | From `--json`, for each turn |
 | `opencode` | From `--format json`, for each step, with the list cost |
 | `kimi`, `pi` | Not reported |
