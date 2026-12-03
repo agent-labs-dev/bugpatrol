@@ -80,7 +80,7 @@ function parseClaudeStream(first: ClaudeResult, results: ClaudeResult[]): Parsed
   const answer = results.find((r) => r.origin?.kind !== 'task-notification') ?? first;
   let tokens: TokenUsage | undefined;
   for (const r of results) tokens = addUsage(tokens, usageFrom(r.usage));
-  return claudeSummary({ ...(results.at(-1) ?? first), result: answer.result }, tokens);
+  return claudeSummary({ ...results.at(-1), result: answer.result }, tokens);
 }
 
 function parseStructuredEvents(lines: string[]): Parsed {
@@ -135,8 +135,8 @@ function parseStructuredEvents(lines: string[]): Parsed {
  * What a CLI printed: the text, and the token usage when the CLI reports it.
  * `claude -p --output-format json` prints one JSON object with the result and
  * its usage; `--output-format stream-json --verbose` prints one event on each
- * line, with a `result` event for each turn. `codex exec --json` prints one event on each line, with the usage
- * on each `turn.completed`. `opencode run --format json` prints one event on
+ * line, with a `result` event for each turn. `codex exec --json` prints one event
+ * on each line, with the usage on each `turn.completed`. `opencode run --format json` prints one event on
  * each line, with the text on each `text` event. Plain text has no usage.
  */
 export function parseCliOutput(stdout: string, flavor: CliFlavor): Parsed {
