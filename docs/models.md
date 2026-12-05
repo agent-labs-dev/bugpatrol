@@ -68,7 +68,7 @@ agents:
   fixer:
     use:
       runtime: cli
-      command: claude -p --output-format json --permission-mode auto --model claude-opus-5-5
+      command: claude -p --output-format stream-json --verbose --permission-mode auto --model claude-opus-5-5
 ```
 
 The [presets](../packages/core/src/config/agents.ts) show the full command for each CLI and role.
@@ -96,7 +96,7 @@ agents:
   fixer: { use: codex }
 ```
 
-The preset gives each role the correct flags. The explorer and the judge act only through the Bugpatrol tools, which Bugpatrol gives to the CLI over MCP. They start in an empty temporary directory. The `claude` preset turns off the built-in Claude Code tools with `--tools ''`, and the `opencode` preset denies every tool but the Bugpatrol ones, so on those CLIs neither role can read or run anything on the host. Other CLIs keep their own tools; the empty directory is their only limit. The fixer edits files and runs commands in its own worktree. It uses the auto permission mode of its CLI: `--permission-mode auto` for claude, `--approve-for-me` for codex, and `--auto` for opencode. A CLI with no auto mode skips the prompts: `--yolo` for kimi, and `--perm yolo` for pi with pi-permission-modes.
+The preset gives each role the correct flags. The explorer and the judge act only through the Bugpatrol tools, which Bugpatrol gives to the CLI over MCP. They start in an empty temporary directory. The `claude` preset turns off the built-in Claude Code tools with `--tools ''`, and the `opencode` preset denies every tool but the Bugpatrol ones, so on those CLIs neither role can read or run anything on the host. The `codex` preset starts with `--ignore-user-config`, so the MCP servers in your own `~/.codex/config.toml` do not load; pick a model with `-m` in a `command`. Other CLIs keep their own tools; the empty directory is their only limit. The fixer edits files and runs commands in its own worktree. It uses the auto permission mode of its CLI: `--permission-mode auto` for claude, `--approve-for-me` for codex, and `--auto` for opencode. A CLI with no auto mode skips the prompts: `--yolo` for kimi, and `--perm yolo` for pi with pi-permission-modes.
 
 To add flags, write the full command. A command gets the prompt on stdin and in `{prompt}` (a file). It gets the tools in `{mcp}` (an MCP config file) or `{mcpUrl}`, and the worktree in `{workdir}` (an empty temporary directory for the explorer and the judge):
 
@@ -105,10 +105,10 @@ agents:
   judge:
     use:
       runtime: cli
-      command: claude -p --output-format json --model sonnet --tools '' --mcp-config {mcp} --strict-mcp-config --allowedTools mcp__bugpatrol
+      command: claude -p --output-format stream-json --verbose --model sonnet --tools '' --mcp-config {mcp} --strict-mcp-config --allowedTools mcp__bugpatrol
 ```
 
-Keep `--output-format json` for `claude` and `--json` for `codex`. With these flags, the CLI reports its token usage, and the dashboard shows it. Without them, the dashboard shows no tokens for that agent.
+Keep `--output-format stream-json --verbose` for `claude` and `--json` for `codex`. With these flags, the CLI reports its token usage, and the dashboard shows it. Without them, the dashboard shows no tokens for that agent.
 
 ### An API key
 
