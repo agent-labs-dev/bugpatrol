@@ -750,6 +750,9 @@ describe('pull request review', { timeout: 30_000 }, () => {
     const f = await fixture();
     vi.stubEnv('SYNTHETIC_INHERITED_SECRET', 'synthetic-credential-inherited');
     vi.stubEnv('SYNTHETIC_DECLARED_SECRET', 'split-test-value');
+    for (const [name, value] of Object.entries(process.env)) {
+      if (value === '1') vi.stubEnv(name, undefined);
+    }
     vi.stubEnv('SHLVL', '1');
     try {
       const config = parseConfig({
@@ -776,6 +779,8 @@ describe('pull request review', { timeout: 30_000 }, () => {
       expect(file!.startsWith(paths.reviewDir(f.root, 7))).toBe(true);
       const output = await readFile(file!, 'utf8');
       expect(output).toContain('Original setup failure');
+      expect(output).toMatch(/^1\n2\n3$/m);
+      expect(output).not.toContain('{{SHLVL}}');
       expect(output).toContain('last setup line');
       expect(output).toContain('{{CREDENTIAL}}');
       expect(output).not.toContain('synthetic-credential');

@@ -146,6 +146,8 @@ export class Vars {
     const names = new Map<string, string>();
     for (const [name, secret] of this.secretEntries()) names.set(secret, name);
     for (const [name, secret] of Object.entries(env)) {
+      // Shell nesting levels are public metadata. Explicitly registered values above still win.
+      if (name === 'SHLVL' && secret !== undefined && /^(?:0|[1-9][0-9]*)$/.test(secret)) continue;
       if (secret && !names.has(secret)) names.set(secret, name);
     }
     const patterns = [...names.keys()].sort((a, b) => b.length - a.length);
