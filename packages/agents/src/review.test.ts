@@ -804,6 +804,13 @@ describe('pull request review', { timeout: 30_000 }, () => {
     const f = await fixture({ enabled: false, ...(repo && { repo }) });
     vi.stubEnv('GH_HOST', 'other.example.com');
     try {
+      if (origin?.includes('@github-work')) {
+        const shim = join(f.root, 'ssh');
+        await writeFile(shim, '#!/bin/sh\n[ "$*" = "-G -- github-work" ] && echo hostname github.com\n', {
+          mode: 0o700,
+        });
+        vi.stubEnv('PATH', `${f.root}:${process.env.PATH}`);
+      }
       if (origin) {
         await git(f.source, 'config', `url.${join(f.root, 'origin.git')}.insteadOf`, origin);
         await git(f.source, 'remote', 'set-url', 'origin', origin);
@@ -842,18 +849,21 @@ describe('pull request review', { timeout: 30_000 }, () => {
     }
   });
 
-  it('rejects REST review metadata from a different host with the same repository name', async () => {
-    const f = await fixture({ enabled: false, repo: 'github.com/o/r' });
-    try {
-      await git(f.source, 'remote', 'set-url', 'origin', 'https://ghe.example/o/r.git');
-      await git(f.source, 'remote', 'set-url', '--add', 'origin', 'https://github.com/o/r.git');
-      await expect(reviewPullRequest(f.root, f.config, 7, { gh: fakeGh().gh, dryRun: true })).rejects.toThrow(
-        'GitHub host github.com differs from origin ghe.example',
-      );
-    } finally {
-      await rm(f.root, { recursive: true, force: true });
-    }
-  });
+  it.each(['https://ghe.example/o/r.git', 'git@ghe.example:o/r.git'])(
+    'rejects REST review metadata for unrelated origin %s',
+    async (origin) => {
+      const f = await fixture({ enabled: false, repo: 'github.com/o/r' });
+      try {
+        await git(f.source, 'remote', 'set-url', 'origin', origin);
+        await git(f.source, 'remote', 'set-url', '--add', 'origin', 'https://github.com/o/r.git');
+        await expect(reviewPullRequest(f.root, f.config, 7, { gh: fakeGh().gh, dryRun: true })).rejects.toThrow(
+          'GitHub host github.com differs from origin ghe.example',
+        );
+      } finally {
+        await rm(f.root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('stops a second review of a pull request while one runs, and tears the first one down', async () => {
     const f = await fixture({ enabled: false });

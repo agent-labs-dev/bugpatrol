@@ -275,11 +275,19 @@ async function reviewTarget(
   if (!/^[^/]+\/[^/]+$/.test(repo)) throw new ConfigError('Expected a GitHub repository in [HOST/]OWNER/REPO format.');
   if (remoteRepo && remoteRepo.toLowerCase() !== repo.toLowerCase())
     throw new ConfigError(`GitHub repository ${repo} differs from origin ${remoteRepo}. Use a checkout of ${repo}.`);
-  // A configured canonical host can differ from the SSH transport alias. The
-  // API response and fetched head are still checked before running PR code.
-  const sshTransport = Boolean(ssh || url?.protocol === 'ssh:');
-  if (originHost && !sshTransport && originHost.toLowerCase() !== host.toLowerCase())
-    throw new ConfigError(`GitHub host ${host} differs from origin ${originHost}. Use a checkout on ${host}.`);
+  if (originHost && originHost.toLowerCase() !== host.toLowerCase()) {
+    // SSH's effective HostName can establish that the origin is a local alias.
+    const sshConfig =
+      ssh || url?.protocol === 'ssh:'
+        ? await exec('ssh', ['-G', '--', originHost], { cwd: source, timeout: 2_000 }).catch(() => undefined)
+        : undefined;
+    const effectiveHost = /^hostname (\S+)$/m.exec(sshConfig?.stdout ?? '')?.[1]?.toLowerCase();
+    if (
+      effectiveHost !== host.toLowerCase() &&
+      !(effectiveHost === 'ssh.github.com' && host.toLowerCase() === 'github.com')
+    )
+      throw new ConfigError(`GitHub host ${host} differs from origin ${originHost}. Use a checkout on ${host}.`);
+  }
   return { repo, host };
 }
 
