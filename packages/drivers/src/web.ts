@@ -243,7 +243,7 @@ export class WebDriver implements Driver {
       const [{ nodes }, editableLabelCounts] = await Promise.all([
         cdp.send('Accessibility.getFullAXTree'),
         page
-          .locator('input, textarea, select, [contenteditable], [aria-valuetext], [aria-valuenow]')
+          .locator('input, textarea, select, meter[value], [contenteditable], [aria-valuetext], [aria-valuenow]')
           .evaluateAll((elements) => {
             const counts = new Map<string, number>();
             // These ARIA range roles can supply a value to a referenced name in Chromium.
@@ -251,11 +251,11 @@ export class WebDriver implements Driver {
             for (const element of elements) {
               if (element instanceof HTMLInputElement && ['button', 'submit', 'reset', 'image'].includes(element.type))
                 continue;
-              const role = element.getAttribute('role')?.trim().split(/\s+/)[0];
+              const roles = element.getAttribute('role')?.trim().split(/\s+/);
               const hasRangeValue =
-                role &&
-                rangeRoles.has(role) &&
-                (element.getAttribute('aria-valuetext') || element.getAttribute('aria-valuenow'));
+                (element instanceof HTMLMeterElement && element.hasAttribute('value')) ||
+                (roles?.some((role) => rangeRoles.has(role)) &&
+                  (element.getAttribute('aria-valuetext') || element.getAttribute('aria-valuenow')));
               const hasValue =
                 element instanceof HTMLSelectElement
                   ? element.selectedOptions.length > 0
@@ -273,7 +273,7 @@ export class WebDriver implements Driver {
       if (this.offOrigin(page.url())) throw new Error('The page left the app during the accessibility snapshot');
       const labelCounts = new Map(editableLabelCounts);
       const parents = new Map(nodes.map(({ nodeId, parentId }) => [nodeId, parentId]));
-      const domIds = new Map(nodes.map(({ backendDOMNodeId, nodeId }) => [backendDOMNodeId, nodeId]));
+      const nodesByDomId = new Map(nodes.map((node) => [node.backendDOMNodeId, node]));
       const listboxes = new Set(nodes.filter(({ role }) => role?.value === 'listbox').map(({ nodeId }) => nodeId));
       const selectedListboxes = new Set<string>();
       for (const node of nodes) {
@@ -310,10 +310,12 @@ export class WebDriver implements Driver {
         }
         return false;
       };
+      const nameSource = (name: (typeof nodes)[number]['name']) =>
+        name?.sources?.find(({ superseded, value }) => !superseded && value?.value);
       // Related/contents sources can incorporate a field value even if the named node is not editable.
       return nodes.flatMap(({ nodeId, parentId, ignored, role, name, properties }) => {
         if (role?.value === 'InlineTextBox') return [];
-        const source = name?.sources?.find(({ superseded, value }) => !superseded && value?.value);
+        const source = nameSource(name);
         const editable = properties?.some(({ name }) => name === 'editable');
         const editableContent =
           (source?.type === 'contents' && editable) ||
@@ -326,8 +328,14 @@ export class WebDriver implements Driver {
         const derivedFromEditable =
           source?.type === 'contents'
             ? hasEditable.has(nodeId)
-            : referencedNodes.some(({ backendDOMNodeId, idref }) => {
-                const fields = hasEditable.get(domIds.get(backendDOMNodeId) ?? '');
+            : referencedNodes.some(({ backendDOMNodeId, idref, text }) => {
+                const target = nodesByDomId.get(backendDOMNodeId);
+                if (text && target?.properties?.some(({ name }) => name === 'editable')) {
+                  // A reference can use editable text even when the target has no computed name of its own.
+                  const targetSource = nameSource(target.name);
+                  if (targetSource?.type !== 'attribute' || targetSource.value?.value !== text) return true;
+                }
+                const fields = target && hasEditable.get(target.nodeId);
                 const onlySelf = fields?.size === 1 && fields.has(nodeId);
                 const domCount = idref ? (labelCounts.get(idref) ?? 0) : 0;
                 // A native wrapping label excludes its own field, but may include another DOM field.

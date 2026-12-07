@@ -206,14 +206,42 @@ describe('DOM driver', () => {
     }
   });
 
-  it('redacts a hidden ARIA range value used as a button name', async () => {
+  it('redacts names that reference editable text while keeping referenced explicit labels', async () => {
+    const snapshotPage = await context.newPage();
+    try {
+      await snapshotPage.setContent(`
+        <div contenteditable>
+          <h2 id="heading">Private heading text</h2>
+          <h2 id="authored" aria-label="Public heading label">Private labeled heading</h2>
+          <span id="wrapper"><h2>Private nested text</h2></span>
+        </div>
+        <button aria-labelledby="heading">Read heading</button>
+        <button aria-labelledby="authored">Read labeled heading</button>
+        <button aria-labelledby="wrapper">Read wrapper</button>
+      `);
+      const driver = new FixtureDriver({ url: '', viewport: { width: 800, height: 600 } });
+      driver.bind(browser, context, snapshotPage);
+
+      const snapshot = await driver.accessibilitySnapshot();
+
+      expect(snapshot.filter(({ role, name }) => role === 'button' && name === '[redacted]')).toHaveLength(2);
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: 'Public heading label' }));
+      expect(JSON.stringify(snapshot)).not.toContain('Private');
+    } finally {
+      await snapshotPage.close();
+    }
+  });
+
+  it('redacts hidden range values used as button names', async () => {
     const snapshotPage = await context.newPage();
     try {
       await snapshotPage.setContent(`
         <span id="hidden-slider" hidden>
-          <span role="slider" aria-valuenow="43" aria-valuetext="Private slider value"></span>
+          <span role="unknown slider" aria-valuenow="43" aria-valuetext="Private slider value"></span>
         </span>
         <button aria-labelledby="hidden-slider">Read slider</button>
+        <span id="hidden-meter" hidden><meter value="0.5"></meter></span>
+        <button aria-labelledby="hidden-meter">Read meter</button>
         <button aria-label="Independent label">Another button</button>
       `);
       const driver = new FixtureDriver({ url: '', viewport: { width: 800, height: 600 } });
@@ -221,9 +249,10 @@ describe('DOM driver', () => {
 
       const snapshot = await driver.accessibilitySnapshot();
 
-      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: '[redacted]' }));
+      expect(snapshot.filter(({ role, name }) => role === 'button' && name === '[redacted]')).toHaveLength(2);
       expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: 'Independent label' }));
       expect(JSON.stringify(snapshot)).not.toContain('Private slider value');
+      expect(snapshot.some(({ name }) => name === '0.5')).toBe(false);
     } finally {
       await snapshotPage.close();
     }
