@@ -331,16 +331,22 @@ describe('DOM driver', () => {
     }
   });
 
-  it.each(['textbox', 'searchbox', 'combobox'])('redacts labels backed by a custom %s value', async (role) => {
+  it.each([
+    ['textbox', 'text'],
+    ['searchbox', 'text'],
+    ['combobox', 'text'],
+    ['combobox', 'aria-label'],
+  ])('redacts labels backed by a custom %s %s value', async (role, source) => {
     const snapshotPage = await context.newPage();
     try {
       await snapshotPage.setContent(`
         <span id="hidden-label" hidden><span id="custom-field" role="${role}"></span></span>
         <button aria-labelledby="hidden-label">Read label</button>
       `);
-      await snapshotPage.locator('#custom-field').evaluate((element) => {
-        element.textContent = 'current private value';
-      });
+      await snapshotPage.locator('#custom-field').evaluate((element, source) => {
+        if (source === 'text') element.textContent = 'current private value';
+        else element.setAttribute('aria-label', 'current private value');
+      }, source);
       const driver = new FixtureDriver({ url: '', viewport: { width: 800, height: 600 } });
       driver.bind(browser, context, snapshotPage);
 

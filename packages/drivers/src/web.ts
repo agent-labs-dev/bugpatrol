@@ -278,7 +278,8 @@ export class WebDriver implements Driver {
         .getByRole('textbox', includeHidden)
         .or(page.getByRole('searchbox', includeHidden))
         .or(page.getByRole('combobox', includeHidden))
-        .filter({ hasText: /\S/ });
+        // The custom control can supply its current value as text or an accessible name.
+        .and(page.locator(':not(input, textarea, select)'));
       const ariaFields = ranges.and(rangeValues).or(customTextFields);
       const [{ nodes }, editableLabelCounts, ariaLabelCounts, editorDescendants] = await Promise.all([
         cdp.send('Accessibility.getFullAXTree'),

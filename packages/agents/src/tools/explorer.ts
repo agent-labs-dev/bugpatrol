@@ -884,7 +884,7 @@ function accessibilityTool(session: AgentSession, readSnapshot: () => Promise<un
   return {
     name: 'accessibility_snapshot',
     description:
-      'Read the top-level active document’s computed accessibility tree, including full accessible names and static text. Names derived from editable values are redacted. Node IDs identify parents within this snapshot. Use look for interactive refs. If the reply starts with Next cursor, pass that cursor to continue the same JSON. Omit cursor for a new snapshot.',
+      'Read the top-level active document’s computed accessibility tree, including full accessible names and static text. Names derived from editable values are redacted, as are names whose source cannot be verified in closed shadow DOM. Node IDs identify parents within this snapshot. Use look for interactive refs. If the reply starts with Next cursor, pass that cursor to continue the same JSON. Omit cursor for a new snapshot.',
     inputSchema: schema({ cursor: string }),
     async run(input) {
       const cursor = arg(input, 'cursor');
