@@ -242,24 +242,33 @@ export class WebDriver implements Driver {
       // Count the fields under each ancestor ID without copying form values out of the page.
       const [{ nodes }, editableLabelCounts] = await Promise.all([
         cdp.send('Accessibility.getFullAXTree'),
-        page.locator('input, textarea, select, [contenteditable]').evaluateAll((elements) => {
-          const counts = new Map<string, number>();
-          for (const element of elements) {
-            if (element instanceof HTMLInputElement && ['button', 'submit', 'reset', 'image'].includes(element.type))
-              continue;
-            const hasValue =
-              element instanceof HTMLSelectElement
-                ? element.selectedOptions.length > 0
-                : element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
-                  ? Boolean(element.value)
-                  : element instanceof HTMLElement && element.isContentEditable && Boolean(element.textContent);
-            if (!hasValue) continue;
-            for (let ancestor: Element | null = element; ancestor; ancestor = ancestor.parentElement) {
-              if (ancestor.id) counts.set(ancestor.id, (counts.get(ancestor.id) ?? 0) + 1);
+        page
+          .locator('input, textarea, select, [contenteditable], [aria-valuetext], [aria-valuenow]')
+          .evaluateAll((elements) => {
+            const counts = new Map<string, number>();
+            // These ARIA range roles can supply a value to a referenced name in Chromium.
+            const rangeRoles = new Set(['slider', 'spinbutton', 'scrollbar', 'progressbar', 'meter']);
+            for (const element of elements) {
+              if (element instanceof HTMLInputElement && ['button', 'submit', 'reset', 'image'].includes(element.type))
+                continue;
+              const role = element.getAttribute('role')?.trim().split(/\s+/)[0];
+              const hasRangeValue =
+                role &&
+                rangeRoles.has(role) &&
+                (element.getAttribute('aria-valuetext') || element.getAttribute('aria-valuenow'));
+              const hasValue =
+                element instanceof HTMLSelectElement
+                  ? element.selectedOptions.length > 0
+                  : element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
+                    ? Boolean(element.value)
+                    : element instanceof HTMLElement && element.isContentEditable && Boolean(element.textContent);
+              if (!hasValue && !hasRangeValue) continue;
+              for (let ancestor: Element | null = element; ancestor; ancestor = ancestor.parentElement) {
+                if (ancestor.id) counts.set(ancestor.id, (counts.get(ancestor.id) ?? 0) + 1);
+              }
             }
-          }
-          return [...counts];
-        }),
+            return [...counts];
+          }),
       ]);
       if (this.offOrigin(page.url())) throw new Error('The page left the app during the accessibility snapshot');
       const labelCounts = new Map(editableLabelCounts);
@@ -305,9 +314,10 @@ export class WebDriver implements Driver {
       return nodes.flatMap(({ nodeId, parentId, ignored, role, name, properties }) => {
         if (role?.value === 'InlineTextBox') return [];
         const source = name?.sources?.find(({ superseded, value }) => !superseded && value?.value);
+        const editable = properties?.some(({ name }) => name === 'editable');
         const editableContent =
-          role?.value === 'StaticText' &&
-          (properties?.some(({ name }) => name === 'editable') || insideEditableField(nodeId));
+          (source?.type === 'contents' && editable) ||
+          (role?.value === 'StaticText' && (editable || insideEditableField(nodeId)));
         const referencedNodes =
           source?.attributeValue?.relatedNodes ??
           source?.nativeSourceValue?.relatedNodes ??

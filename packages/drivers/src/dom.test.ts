@@ -182,6 +182,53 @@ describe('DOM driver', () => {
     }
   });
 
+  it('redacts contents-derived rich text names while keeping explicit labels', async () => {
+    const snapshotPage = await context.newPage();
+    try {
+      await snapshotPage.setContent(`
+        <div contenteditable>
+          <h2>Private heading</h2>
+          <a href="#">Private link text</a>
+          <a href="#" aria-label="Public link label">Private labeled link text</a>
+        </div>
+      `);
+      const driver = new FixtureDriver({ url: '', viewport: { width: 800, height: 600 } });
+      driver.bind(browser, context, snapshotPage);
+
+      const snapshot = await driver.accessibilitySnapshot();
+
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'heading', name: '[redacted]' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'link', name: '[redacted]' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'link', name: 'Public link label' }));
+      expect(JSON.stringify(snapshot)).not.toContain('Private');
+    } finally {
+      await snapshotPage.close();
+    }
+  });
+
+  it('redacts a hidden ARIA range value used as a button name', async () => {
+    const snapshotPage = await context.newPage();
+    try {
+      await snapshotPage.setContent(`
+        <span id="hidden-slider" hidden>
+          <span role="slider" aria-valuenow="43" aria-valuetext="Private slider value"></span>
+        </span>
+        <button aria-labelledby="hidden-slider">Read slider</button>
+        <button aria-label="Independent label">Another button</button>
+      `);
+      const driver = new FixtureDriver({ url: '', viewport: { width: 800, height: 600 } });
+      driver.bind(browser, context, snapshotPage);
+
+      const snapshot = await driver.accessibilitySnapshot();
+
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: '[redacted]' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: 'Independent label' }));
+      expect(JSON.stringify(snapshot)).not.toContain('Private slider value');
+    } finally {
+      await snapshotPage.close();
+    }
+  });
+
   it('resolves locators in priority order and marks point fallback degraded', async () => {
     const byId = await resolveTarget(page, { testId: 'save', role: 'button', name: 'Other' });
     expect(await byId.locator?.getAttribute('data-testid')).toBe('save');
