@@ -258,18 +258,20 @@ async function dryRunTarget(
 ): Promise<{ repo: string; host: string } | undefined> {
   // Read the configured URL before git applies any transport rewrite (for example, HTTPS to SSH).
   const origin = await git(source, 'config', '--get', 'remote.origin.url').catch(() => '');
+  const requestedRepo = (configuredRepo || process.env.GH_REPO)?.replace(/\/$/, '');
   const ssh = /^(?:[^@/]+@)?([^:/]+):([^/].*)$/.exec(origin);
   const url = URL.canParse(origin) ? new URL(origin) : undefined;
   const remote = ssh ?? (url?.hostname && [origin, url.hostname, url.pathname.slice(1)]);
   const remoteRepo = remote ? remote[2]!.replace(/\/$/, '').replace(/\.git$/, '') : undefined;
-  if (!configuredRepo && (!remoteRepo || !/^[^/]+\/[^/]+$/.test(remoteRepo))) return undefined;
-  const explicit = configuredRepo?.split('/');
-  if (explicit?.length === 3) return { host: explicit[0]!, repo: explicit.slice(1).join('/') };
-  const originHost = remote ? remote[1] : undefined;
-  return {
-    repo: configuredRepo ?? remoteRepo!,
-    host: process.env.GH_HOST || (originHost === 'ssh.github.com' ? 'github.com' : originHost) || 'github.com',
-  };
+  if (!requestedRepo && (!remoteRepo || !/^[^/]+\/[^/]+$/.test(remoteRepo))) return undefined;
+  const explicit = requestedRepo?.split('/');
+  const originHost = remote && (remote[1] === 'ssh.github.com' ? 'github.com' : remote[1]);
+  const repo = explicit?.length === 3 ? explicit.slice(1).join('/') : (requestedRepo ?? remoteRepo!);
+  const host = (explicit?.length === 3 && explicit[0]) || originHost || process.env.GH_HOST || 'github.com';
+  if (!/^[^/]+\/[^/]+$/.test(repo)) throw new ConfigError('Expected a GitHub repository in [HOST/]OWNER/REPO format.');
+  if (remoteRepo && remoteRepo.toLowerCase() !== repo.toLowerCase())
+    throw new ConfigError(`GitHub repository ${repo} differs from origin ${remoteRepo}. Use a checkout of ${repo}.`);
+  return { repo, host };
 }
 
 async function readDryRunPullRequest(

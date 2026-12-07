@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { type Platform, type PrReview, parseConfig, paths, type ReviewVerdict, type Routine } from '@bugpatrol/core';
 import { createDriver, type UiElement } from '@bugpatrol/drivers';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Gh } from './github.js';
 import { numberDiff, REVIEW_MARKER, renderReview, SUPERSEDED_MARKER } from './review-comment.js';
 import { reviewPullRequest } from './roles/review.js';
@@ -748,25 +748,28 @@ describe('pull request review', { timeout: 30_000 }, () => {
 
   it('saves complete redacted setup failure output after removing the review worktree', async () => {
     const f = await fixture();
+    vi.stubEnv('SYNTHETIC_INHERITED_SECRET', 'inherited-test-value');
+    vi.stubEnv('SYNTHETIC_DECLARED_SECRET', 'split-test-value');
     try {
       const config = parseConfig({
         version: 1,
         app: {
           source: 'source',
           connect: { url: 'fake://home' },
+          secrets: ['SYNTHETIC_DECLARED_SECRET'],
           setup: [
             {
-              run: "printf 'credential=synthetic-credential\\nOriginal setup failure\\n' >&2; seq 30; exit 1",
+              run: "printf 'credential=synthetic-credential\\nOriginal setup failure\\n' >&2; printf '%s' 'split-test'; sleep 0.05; printf 'stderr\\n' >&2; sleep 0.05; printf '%s\\n' '-value'; printenv SYNTHETIC_INHERITED_SECRET; seq 30; exit 1",
               capture: { CREDENTIAL: 'credential=([^\\n]+)' },
             },
           ],
         },
       });
       await expect(reviewPullRequest(f.root, config, 7, { gh: fakeGh().gh, dryRun: true })).rejects.toThrow(
-        /Full setup output: (.+\.log)/,
+        /Full failed setup command output: (.+\.log)/,
       );
       const record = await f.workspace.readReview(7);
-      const file = /Full setup output: (.+\.log)/.exec(record?.error ?? '')?.[1];
+      const file = /Full failed setup command output: (.+\.log)/.exec(record?.error ?? '')?.[1];
       expect(file).toBeDefined();
       expect(file!.startsWith(paths.reviewDir(f.root, 7))).toBe(true);
       const output = await readFile(file!, 'utf8');
@@ -774,9 +777,14 @@ describe('pull request review', { timeout: 30_000 }, () => {
       expect(output).toContain('30');
       expect(output).toContain('{{CREDENTIAL}}');
       expect(output).not.toContain('synthetic-credential');
+      expect(output).toContain('{{SYNTHETIC_DECLARED_SECRET}}');
+      expect(output).toContain('{{SYNTHETIC_INHERITED_SECRET}}');
+      expect(output).not.toContain('inherited-test-value');
+      expect(output).not.toContain('split-test');
       expect(record?.error).not.toContain('synthetic-credential');
       expect((await git(f.source, 'worktree', 'list')).split('\n')).toHaveLength(1);
     } finally {
+      vi.unstubAllEnvs();
       await rm(f.root, { recursive: true, force: true });
     }
   });
@@ -787,6 +795,7 @@ describe('pull request review', { timeout: 30_000 }, () => {
     { origin: undefined, repo: 'git.example.com/o/r', host: 'git.example.com' },
   ])('reviews with REST using $origin or the configured repo $repo', async ({ origin, repo, host }) => {
     const f = await fixture({ enabled: false, ...(repo && { repo }) });
+    vi.stubEnv('GH_HOST', 'other.example.com');
     try {
       if (origin) {
         await git(f.source, 'config', `url.${join(f.root, 'origin.git')}.insteadOf`, origin);
@@ -821,6 +830,7 @@ describe('pull request review', { timeout: 30_000 }, () => {
       pr.head.repo = { id: 2 };
       await expect(run()).rejects.toThrow('comes from a fork');
     } finally {
+      vi.unstubAllEnvs();
       await rm(f.root, { recursive: true, force: true });
     }
   });

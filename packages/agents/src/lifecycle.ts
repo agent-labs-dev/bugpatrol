@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { type Contract, loadContract } from '@bugpatrol/contract';
 import { type AppCommand, type AppConfig, ConfigError, InfrastructureError } from '@bugpatrol/core';
 import { type ReadOnlyProxy, readOnlyOptions, startReadOnlyProxy, WriteLog } from '@bugpatrol/drivers';
-import type { Vars } from './vars.js';
+import { Vars } from './vars.js';
 
 /** A secret capture shorter than this also matches ordinary numbers and words of the app's output. */
 const SHORT_SECRET = 6;
@@ -58,6 +58,10 @@ export async function startApp(app: AppConfig, opts: Options): Promise<RunningAp
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let output = '';
+    let stdout = '';
+    let stderr = '';
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
     let settled = false;
     const captures = Object.entries(command.capture).map(([name, pattern]) => [name, new RegExp(pattern)] as const);
     const captured = new Set<string>();
@@ -70,12 +74,18 @@ export async function startApp(app: AppConfig, opts: Options): Promise<RunningAp
         else opts.vars.set(name, match[1]);
       }
     };
-    const append = (chunk: Buffer) => {
-      output += chunk.toString();
+    const append = (chunk: string) => {
+      output += chunk;
       matchCaptures();
     };
-    child.stdout?.on('data', append);
-    child.stderr?.on('data', append);
+    child.stdout?.on('data', (chunk: string) => {
+      stdout += chunk;
+      append(chunk);
+    });
+    child.stderr?.on('data', (chunk: string) => {
+      stderr += chunk;
+      append(chunk);
+    });
     child.once('exit', () => {
       settled = true;
     });
@@ -182,13 +192,16 @@ export async function startApp(app: AppConfig, opts: Options): Promise<RunningAp
       if (!settled) {
         killGroup(child);
       }
-      const redacted = opts.vars.redact(output) as string;
+      // A child can print inherited credentials even if app.secrets does not list them.
+      const inherited = new Vars(Object.keys(process.env), process.env);
+      const redact = (text: string) => inherited.redact(opts.vars.redact(text)) as string;
+      const redacted = [stdout, stderr].filter(Boolean).map(redact).join('\n');
       const tail = redacted.trim().split('\n').slice(-20).join('\n').slice(-4_000);
       const message = opts.vars.redact(`${phase} command \`${shell}\` failed: ${String(cause)}`);
       let artifact = '';
       if (phase === 'Setup' && opts.saveSetupFailure && redacted) {
         try {
-          artifact = `\nFull setup output: ${await opts.saveSetupFailure(redacted)}`;
+          artifact = `\nFull failed setup command output: ${await opts.saveSetupFailure(redacted)}`;
         } catch (error) {
           artifact = `\nCould not save full setup output: ${opts.vars.redact(String(error))}`;
         }
