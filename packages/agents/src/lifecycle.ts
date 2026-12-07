@@ -13,6 +13,8 @@ type Options = {
   vars: Vars;
   emit?: (summary: string) => void;
   source?: string;
+  /** Saves a failed setup command's redacted output and returns its artifact path. */
+  saveSetupFailure?: (output: string) => Promise<string>;
   /** The config profile, whose endpoint inventory an api app reads. */
   profile?: string;
 };
@@ -180,9 +182,18 @@ export async function startApp(app: AppConfig, opts: Options): Promise<RunningAp
       if (!settled) {
         killGroup(child);
       }
-      const tail = output.trim().split('\n').slice(-20).join('\n');
-      const message = `${phase} command \`${opts.vars.redact(shell)}\` failed: ${String(cause)}`;
-      throw new InfrastructureError(`${message}\n${opts.vars.redact(tail)}`);
+      const redacted = opts.vars.redact(output) as string;
+      const tail = redacted.trim().split('\n').slice(-20).join('\n').slice(-4_000);
+      const message = opts.vars.redact(`${phase} command \`${shell}\` failed: ${String(cause)}`);
+      let artifact = '';
+      if (phase === 'Setup' && opts.saveSetupFailure && redacted) {
+        try {
+          artifact = `\nFull setup output: ${await opts.saveSetupFailure(redacted)}`;
+        } catch (error) {
+          artifact = `\nCould not save full setup output: ${opts.vars.redact(String(error))}`;
+        }
+      }
+      throw new InfrastructureError(`${message}${artifact}\n${tail}`);
     } finally {
       clearTimeout(timeout);
     }
