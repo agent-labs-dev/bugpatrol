@@ -805,7 +805,8 @@ describe('pull request review', { timeout: 30_000 }, () => {
     { origin: undefined, repo: 'git.example.com/o/r', host: 'git.example.com' },
     { origin: 'git@github-work:o/r.git', repo: 'github.com/o/r', host: 'github.com' },
     { origin: 'git@github-work:o/r.git', repo: 'o/r', host: 'github.com' },
-    { origin: 'ssh://git@github-work:2222/o/r.git', repo: 'github.com/o/r', host: 'github.com' },
+    { origin: 'git@github-work:o/r.git', repo: 'github-work/o/r', host: 'github.com' },
+    { origin: 'ssh://%67it@github-work:2222/o/r.git', repo: 'github.com/o/r', host: 'github.com' },
   ])('reviews with REST using $origin or the configured repo $repo', async ({ origin, repo, host }) => {
     const f = await fixture({ enabled: false, ...(repo && { repo }) });
     vi.stubEnv('GH_HOST', 'other.example.com');

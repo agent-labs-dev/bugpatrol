@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { appendFile, lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
+import { unescape as decodeUrlComponent } from 'node:querystring';
 import { promisify } from 'node:util';
 import {
   type BugpatrolConfig,
@@ -277,7 +278,7 @@ async function reviewTarget(
 
   // Git keeps the SSH alias for transport. The API uses the effective hostname.
   const sshUrl = url?.protocol === 'ssh:' ? url : undefined;
-  const sshUser = ssh?.groups?.user ?? sshUrl?.username;
+  const sshUser = ssh?.groups?.user ?? (sshUrl && decodeUrlComponent(sshUrl.username));
   const sshPort = sshUrl?.port;
   const sshConfig =
     originHost && (ssh || sshUrl) && /^[a-z0-9_][a-z0-9_.-]*$/i.test(originHost)
@@ -289,10 +290,12 @@ async function reviewTarget(
       : undefined;
   const effectiveHost = (/^hostname (\S+)$/m.exec(sshConfig?.stdout ?? '')?.[1] ?? originHost)?.toLowerCase();
   const apiHost = effectiveHost === 'ssh.github.com' ? 'github.com' : effectiveHost;
-  const host = (explicit?.length === 3 && explicit[0]) || apiHost || process.env.GH_HOST || 'github.com';
-  if (originHost && originHost.toLowerCase() !== host.toLowerCase() && apiHost !== host.toLowerCase())
-    throw new ConfigError(`GitHub host ${host} differs from origin ${originHost}. Use a checkout on ${host}.`);
-  return { repo, host };
+  const requestedHost = explicit?.length === 3 ? explicit[0]?.toLowerCase() : undefined;
+  if (originHost && requestedHost && originHost.toLowerCase() !== requestedHost && apiHost !== requestedHost)
+    throw new ConfigError(
+      `GitHub host ${requestedHost} differs from origin ${originHost}. Use a checkout on ${requestedHost}.`,
+    );
+  return { repo, host: apiHost || requestedHost || process.env.GH_HOST || 'github.com' };
 }
 
 async function readDryRunPullRequest(
