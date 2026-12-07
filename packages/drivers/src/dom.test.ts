@@ -276,6 +276,37 @@ describe('DOM driver', () => {
     }
   });
 
+  it('redacts editable references inside a closed shadow root', async () => {
+    const snapshotPage = await context.newPage();
+    try {
+      await snapshotPage.setContent(`
+        <span id="shadow-label" hidden>Public document label</span>
+        <button aria-labelledby="shadow-label">Read document label</button>
+        <div id="shadow-host"></div>
+      `);
+      await snapshotPage.evaluate(() => {
+        const root = document.querySelector('#shadow-host')!.attachShadow({ mode: 'closed' });
+        root.innerHTML = `
+          <div contenteditable hidden><h2 id="shadow-label">Private closed shadow text</h2></div>
+          <button aria-labelledby="shadow-label">Read shadow label</button>
+          <h2 aria-label="Public visible shadow label" id="visible-label">Visible heading</h2>
+          <button aria-labelledby="visible-label">Read visible shadow label</button>
+        `;
+      });
+      const driver = new FixtureDriver({ url: '', viewport: { width: 800, height: 600 } });
+      driver.bind(browser, context, snapshotPage);
+
+      const snapshot = await driver.accessibilitySnapshot();
+
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: 'Public document label' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: 'Public visible shadow label' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: '[redacted]' }));
+      expect(JSON.stringify(snapshot)).not.toContain('Private closed shadow text');
+    } finally {
+      await snapshotPage.close();
+    }
+  });
+
   it('redacts hidden range values used as button names', async () => {
     const snapshotPage = await context.newPage();
     try {

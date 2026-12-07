@@ -334,6 +334,51 @@ export class WebDriver implements Driver {
       };
       const nameSource = (name: (typeof nodes)[number]['name']) =>
         name?.sources?.find(({ superseded, value }) => !superseded && value?.value);
+      const relatedNameNodes = (source: ReturnType<typeof nameSource>) =>
+        source?.attributeValue?.relatedNodes ??
+        source?.nativeSourceValue?.relatedNodes ??
+        source?.value?.relatedNodes ??
+        [];
+      const uncertainLabelTargets = new Set<number>();
+      for (const { ignored, name } of nodes) {
+        if (ignored) continue;
+        const source = nameSource(name);
+        if (source?.attribute !== 'aria-labelledby') continue;
+        for (const { backendDOMNodeId, idref, text } of relatedNameNodes(source)) {
+          if (!idref || !text || editorIds.has(idref) || labelCounts.has(idref)) continue;
+          const target = nodesByDomId.get(backendDOMNodeId);
+          if (!target || target.ignored || nameSource(target.name)?.value?.value !== text) {
+            uncertainLabelTargets.add(backendDOMNodeId);
+          }
+        }
+      }
+      // Playwright cannot inspect closed shadow roots. Ask about the exact AX target, since the
+      // same ID can also exist in a public DOM root. Return only its root visibility to the driver.
+      const closedShadowTargets = new Set<number>();
+      await Promise.all(
+        [...uncertainLabelTargets].map(async (backendNodeId) => {
+          try {
+            const { object } = await cdp.send('DOM.resolveNode', { backendNodeId, objectGroup: 'snapshot-labels' });
+            const { result } = await cdp.send('Runtime.callFunctionOn', {
+              objectId: object.objectId,
+              functionDeclaration: `function () {
+                let root = this.getRootNode();
+                while (root instanceof ShadowRoot) {
+                  if (root.mode === 'closed') return true;
+                  root = root.host.getRootNode();
+                }
+                return false;
+              }`,
+              returnByValue: true,
+            });
+            if (result.value === false) return;
+          } catch {
+            // If the reference cannot be resolved, its source is still unknown.
+          }
+          closedShadowTargets.add(backendNodeId);
+        }),
+      );
+      if (this.offOrigin(page.url())) throw new Error('The page left the app during the accessibility snapshot');
       // Related/contents sources can incorporate a field value even if the named node is not editable.
       return nodes.flatMap(({ nodeId, parentId, ignored, role, name, properties }) => {
         if (role?.value === 'InlineTextBox') return [];
@@ -342,21 +387,16 @@ export class WebDriver implements Driver {
         const editableContent =
           (source?.type === 'contents' && editable) ||
           (role?.value === 'StaticText' && (editable || insideEditableField(nodeId)));
-        const referencedNodes =
-          source?.attributeValue?.relatedNodes ??
-          source?.nativeSourceValue?.relatedNodes ??
-          source?.value?.relatedNodes ??
-          [];
         const derivedFromEditable =
           source?.type === 'contents'
             ? hasEditable.has(nodeId)
-            : referencedNodes.some(({ backendDOMNodeId, idref, text }) => {
+            : relatedNameNodes(source).some(({ backendDOMNodeId, idref, text }) => {
                 const target = nodesByDomId.get(backendDOMNodeId);
                 if (text && target?.properties?.some(({ name }) => name === 'editable')) {
                   // A reference can use editable text even when the target has no computed name of its own.
                   const targetSource = nameSource(target.name);
                   if (targetSource?.type !== 'attribute' || targetSource.value?.value !== text) return true;
-                } else if (text && idref && editorIds.has(idref)) {
+                } else if (text && ((idref && editorIds.has(idref)) || closedShadowTargets.has(backendDOMNodeId))) {
                   // Hidden nodes can omit the AX source. Matching DOM labels do not prove where the name came from.
                   return true;
                 } else if (
