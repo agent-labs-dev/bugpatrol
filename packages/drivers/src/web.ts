@@ -277,30 +277,20 @@ export class WebDriver implements Driver {
           .evaluateAll(countLabelFields, false),
         ranges.and(rangeValues).evaluateAll(countLabelFields, true),
         page.locator('[contenteditable] [id]').evaluateAll((elements) => {
-          const labels = new Map<string, string[]>();
+          const ids = new Set<string>();
           for (const element of elements) {
             if (!(element instanceof HTMLElement) || !element.isContentEditable || !element.textContent) continue;
             const root = element.getRootNode();
-            if (
-              !(root instanceof Document || root instanceof ShadowRoot) ||
-              root.getElementById(element.id) !== element
-            )
-              continue;
-            // Separate DOM roots may resolve the same ID to different targets.
-            const authored = labels.has(element.id)
-              ? []
-              : [element, ...Array.from(element.querySelectorAll('[aria-label]'))]
-                  .map((candidate) => candidate.getAttribute('aria-label')?.trim().replace(/\s+/g, ' ') ?? '')
-                  .filter(Boolean);
-            labels.set(element.id, authored);
+            if ((root instanceof Document || root instanceof ShadowRoot) && root.getElementById(element.id) === element)
+              ids.add(element.id);
           }
-          return [...labels];
+          return [...ids];
         }),
       ]);
       if (this.offOrigin(page.url())) throw new Error('The page left the app during the accessibility snapshot');
       const labelCounts = new Map(editableLabelCounts);
       for (const [id, count] of rangeLabelCounts) labelCounts.set(id, (labelCounts.get(id) ?? 0) + count);
-      const editorLabels = new Map(editorDescendants);
+      const editorIds = new Set(editorDescendants);
       const parents = new Map(nodes.map(({ nodeId, parentId }) => [nodeId, parentId]));
       const nodesByDomId = new Map(nodes.map((node) => [node.backendDOMNodeId, node]));
       const listboxes = new Set(nodes.filter(({ role }) => role?.value === 'listbox').map(({ nodeId }) => nodeId));
@@ -363,10 +353,9 @@ export class WebDriver implements Driver {
                   // A reference can use editable text even when the target has no computed name of its own.
                   const targetSource = nameSource(target.name);
                   if (targetSource?.type !== 'attribute' || targetSource.value?.value !== text) return true;
-                } else if (text && idref) {
-                  // Hidden descendants inherit editability in the DOM even when AX omits the property.
-                  const authored = editorLabels.get(idref);
-                  if (authored && !authored.includes(text.trim().replace(/\s+/g, ' '))) return true;
+                } else if (text && idref && editorIds.has(idref)) {
+                  // Hidden nodes can omit the AX source. Matching DOM labels do not prove where the name came from.
+                  return true;
                 }
                 const fields = target && hasEditable.get(target.nodeId);
                 const onlySelf = fields?.size === 1 && fields.has(nodeId);

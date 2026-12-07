@@ -222,6 +222,7 @@ describe('DOM driver', () => {
           <h2 id="hidden-heading">Private hidden heading</h2>
           <h2 id="hidden-authored" aria-label="Public hidden heading label">Private hidden labeled heading</h2>
           <h2 id="hidden-child"><span aria-label="Public child label">Private child text</span></h2>
+          <h2 id="hidden-unrelated">Private unrelated text<script aria-label="Private unrelated text"></script></h2>
           <h2 id="hidden-mixed">Private mixed text <span aria-label="Public mixed label">Child text</span></h2>
           <h2 id="duplicate" aria-label="Public first label">Private first text</h2>
           <h2 id="duplicate">Private second text</h2>
@@ -230,6 +231,7 @@ describe('DOM driver', () => {
         <button aria-labelledby="hidden-heading">Read hidden heading</button>
         <button aria-labelledby="hidden-authored">Read labeled hidden heading</button>
         <button aria-labelledby="hidden-child">Read hidden child</button>
+        <button aria-labelledby="hidden-unrelated">Read hidden unrelated label</button>
         <button aria-labelledby="hidden-mixed">Read mixed label</button>
         <button aria-labelledby="duplicate">Read first label</button>
         <button aria-labelledby="island">Read noneditable heading</button>
@@ -240,11 +242,14 @@ describe('DOM driver', () => {
       const snapshot = await driver.accessibilitySnapshot();
 
       expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: 'Public heading label' }));
-      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: 'Public hidden heading label' }));
-      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: 'Public child label' }));
-      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: 'Public first label' }));
+      expect(snapshot).not.toContainEqual(
+        expect.objectContaining({ role: 'button', name: 'Public hidden heading label' }),
+      );
+      expect(snapshot).not.toContainEqual(expect.objectContaining({ role: 'button', name: 'Public child label' }));
+      expect(snapshot).not.toContainEqual(expect.objectContaining({ role: 'button', name: 'Public first label' }));
       expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: 'Public noneditable heading' }));
-      expect(snapshot.filter(({ role, name }) => role === 'button' && name === '[redacted]')).toHaveLength(4);
+      expect(JSON.stringify(snapshot)).not.toContain('Private unrelated text');
+      expect(snapshot.filter(({ role, name }) => role === 'button' && name === '[redacted]')).toHaveLength(8);
       expect(JSON.stringify(snapshot)).not.toContain('Private');
     } finally {
       await snapshotPage.close();
