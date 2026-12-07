@@ -255,7 +255,7 @@ async function readPullRequestView(
   return { ...view, headSha: headRefOid };
 }
 
-async function dryRunTarget(
+async function reviewTarget(
   source: string,
   configuredRepo?: string,
 ): Promise<{ repo: string; host: string } | undefined> {
@@ -300,8 +300,14 @@ async function readDryRunPullRequest(
       base: { ref: string; repo: { id: number; full_name: string } };
       head: { sha: string; repo: { id: number } | null };
     };
+    const responseHost = new URL(pr.html_url).hostname;
+    if (
+      pr.base.repo.full_name.toLowerCase() !== repo.toLowerCase() ||
+      responseHost.toLowerCase() !== host.toLowerCase()
+    )
+      throw new ConfigError(`GitHub returned ${responseHost}/${pr.base.repo.full_name} instead of ${host}/${repo}.`);
     return {
-      repo: pr.base.repo.full_name,
+      repo,
       view: {
         title: pr.title,
         body: pr.body,
@@ -1398,8 +1404,9 @@ export async function reviewPullRequest(
   const source = resolve(root, config.app.source);
   const claims = claimCheck({ config, opts });
   // Closing issue references for claim checks are only exposed by GitHub GraphQL.
-  const target = opts.dryRun && !claims ? await dryRunTarget(source, config.agents.github.repo) : undefined;
-  const metadata = target ? await readDryRunPullRequest(gh, target, source, number) : undefined;
+  const target = await reviewTarget(source, config.agents.github.repo);
+  const metadata =
+    opts.dryRun && !claims && target ? await readDryRunPullRequest(gh, target, source, number) : undefined;
   const ready = metadata ?? (await ghReady(gh, config, source));
   if ('ok' in ready && !ready.ok)
     throw new ConfigError(ready.reason.replace('GitHub publish skipped', 'Review stopped'));
@@ -1416,6 +1423,15 @@ export async function reviewPullRequest(
   const headRef = headRefOf(number, run);
   try {
     const view = metadata?.view ?? (await readPullRequestView(gh, repo, source, number, claims));
+    if (!metadata && target) {
+      const url = new URL(view.url);
+      const viewRepo = url.pathname.split('/').slice(1, 3).join('/');
+      if (
+        url.hostname.toLowerCase() !== target.host.toLowerCase() ||
+        viewRepo.toLowerCase() !== target.repo.toLowerCase()
+      )
+        throw new ConfigError(`GitHub returned ${url.hostname}/${viewRepo} instead of ${target.host}/${target.repo}.`);
+    }
     const pr = await loadPullRequest(gh, repo, source, number, view, {
       allowFork: Boolean(opts.allowFork),
       claims,

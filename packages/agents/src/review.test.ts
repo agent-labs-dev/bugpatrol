@@ -759,7 +759,7 @@ describe('pull request review', { timeout: 30_000 }, () => {
           secrets: ['SYNTHETIC_DECLARED_SECRET'],
           setup: [
             {
-              run: "printf 'credential=synthetic-credential\\nOriginal setup failure\\n' >&2; printf '%s' 'split-test'; sleep 0.05; printf 'stderr\\n' >&2; sleep 0.05; printf '%s\\n' '-value'; printenv SYNTHETIC_INHERITED_SECRET; seq 30; exit 1",
+              run: "printf 'credential=synthetic-credential\\nOriginal setup failure\\n' >&2; printf '%s' 'split-test'; sleep 0.05; printf 'stderr\\n' >&2; sleep 0.05; printf '%s\\n' '-value'; printenv SYNTHETIC_INHERITED_SECRET; seq 30; printf 'last setup line\\n'; exit 1",
               capture: { CREDENTIAL: 'credential=([^\\n]+)' },
             },
           ],
@@ -774,7 +774,7 @@ describe('pull request review', { timeout: 30_000 }, () => {
       expect(file!.startsWith(paths.reviewDir(f.root, 7))).toBe(true);
       const output = await readFile(file!, 'utf8');
       expect(output).toContain('Original setup failure');
-      expect(output).toContain('30');
+      expect(output).toContain('last setup line');
       expect(output).toContain('{{CREDENTIAL}}');
       expect(output).not.toContain('synthetic-credential');
       expect(output).toContain('{{SYNTHETIC_DECLARED_SECRET}}');
