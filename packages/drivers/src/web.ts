@@ -270,16 +270,27 @@ export class WebDriver implements Driver {
       const rangeValues = page.locator(
         '[aria-valuetext]:not([aria-valuetext=""]), [aria-valuenow]:not([aria-valuenow=""])',
       );
-      const [{ nodes }, editableLabelCounts, rangeLabelCounts] = await Promise.all([
+      const [{ nodes }, editableLabelCounts, rangeLabelCounts, editorDescendants] = await Promise.all([
         cdp.send('Accessibility.getFullAXTree'),
         page
           .locator('input, textarea, select, meter[value], [contenteditable], [aria-valuetext], [aria-valuenow]')
           .evaluateAll(countLabelFields, false),
         ranges.and(rangeValues).evaluateAll(countLabelFields, true),
+        page.locator('[contenteditable] [id]').evaluateAll((elements) => {
+          const labels = new Map<string, string | null>();
+          for (const element of elements) {
+            if (!(element instanceof HTMLElement) || !element.isContentEditable || !element.textContent) continue;
+            const label = element.getAttribute('aria-label')?.trim().replace(/\s+/g, ' ') || null;
+            // An ambiguous ID cannot prove which authored label supplied the name.
+            labels.set(element.id, labels.has(element.id) ? null : label);
+          }
+          return [...labels];
+        }),
       ]);
       if (this.offOrigin(page.url())) throw new Error('The page left the app during the accessibility snapshot');
       const labelCounts = new Map(editableLabelCounts);
       for (const [id, count] of rangeLabelCounts) labelCounts.set(id, (labelCounts.get(id) ?? 0) + count);
+      const editorLabels = new Map(editorDescendants);
       const parents = new Map(nodes.map(({ nodeId, parentId }) => [nodeId, parentId]));
       const nodesByDomId = new Map(nodes.map((node) => [node.backendDOMNodeId, node]));
       const listboxes = new Set(nodes.filter(({ role }) => role?.value === 'listbox').map(({ nodeId }) => nodeId));
@@ -342,6 +353,9 @@ export class WebDriver implements Driver {
                   // A reference can use editable text even when the target has no computed name of its own.
                   const targetSource = nameSource(target.name);
                   if (targetSource?.type !== 'attribute' || targetSource.value?.value !== text) return true;
+                } else if (text && idref && editorLabels.has(idref)) {
+                  // Hidden descendants inherit editability in the DOM even when AX omits the property.
+                  if (editorLabels.get(idref) !== text.trim().replace(/\s+/g, ' ')) return true;
                 }
                 const fields = target && hasEditable.get(target.nodeId);
                 const onlySelf = fields?.size === 1 && fields.has(nodeId);
