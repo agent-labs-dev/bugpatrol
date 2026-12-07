@@ -155,6 +155,33 @@ describe('DOM driver', () => {
     }
   });
 
+  it('preserves a wrapped select label and masks names derived from a selected ARIA option', async () => {
+    const snapshotPage = await context.newPage();
+    try {
+      await snapshotPage.setContent(`
+        <label id="city-label">Delivery city <select><option value="" selected>Select a city</option></select></label>
+        <label id="other-label">Delivery area <select><option selected>Area</option></select>
+          <input hidden value="private second field">
+        </label>
+        <span id="wrap">Pick <span role="listbox"><span role="option" aria-selected="true">Synthetic selection</span></span></span>
+        <button aria-labelledby="wrap">Read</button>
+      `);
+      const driver = new FixtureDriver({ url: '', viewport: { width: 800, height: 600 } });
+      driver.bind(browser, context, snapshotPage);
+
+      const snapshot = await driver.accessibilitySnapshot();
+
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'combobox', name: 'Delivery city' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'combobox', name: '[redacted]' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'option', name: 'Select a city' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'option', name: 'Synthetic selection' }));
+      const button = snapshot.find(({ role }) => role === 'button');
+      expect(button?.name).toBe('[redacted]');
+    } finally {
+      await snapshotPage.close();
+    }
+  });
+
   it('resolves locators in priority order and marks point fallback degraded', async () => {
     const byId = await resolveTarget(page, { testId: 'save', role: 'button', name: 'Other' });
     expect(await byId.locator?.getAttribute('data-testid')).toBe('save');

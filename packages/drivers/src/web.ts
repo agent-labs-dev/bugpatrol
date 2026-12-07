@@ -239,11 +239,11 @@ export class WebDriver implements Driver {
     const cdp = await page.context().newCDPSession(page);
     try {
       // Hidden fields can contribute to a referenced label without appearing as editable in the AX tree.
-      // Record their ancestor IDs without copying form values out of the page.
-      const [{ nodes }, editableLabelIds] = await Promise.all([
+      // Count the fields under each ancestor ID without copying form values out of the page.
+      const [{ nodes }, editableLabelCounts] = await Promise.all([
         cdp.send('Accessibility.getFullAXTree'),
         page.locator('input, textarea, select, [contenteditable]').evaluateAll((elements) => {
-          const ids = new Set<string>();
+          const counts = new Map<string, number>();
           for (const element of elements) {
             if (element instanceof HTMLInputElement && ['button', 'submit', 'reset', 'image'].includes(element.type))
               continue;
@@ -255,16 +255,30 @@ export class WebDriver implements Driver {
                   : element instanceof HTMLElement && element.isContentEditable && Boolean(element.textContent);
             if (!hasValue) continue;
             for (let ancestor: Element | null = element; ancestor; ancestor = ancestor.parentElement) {
-              if (ancestor.id) ids.add(ancestor.id);
+              if (ancestor.id) counts.set(ancestor.id, (counts.get(ancestor.id) ?? 0) + 1);
             }
           }
-          return [...ids];
+          return [...counts];
         }),
       ]);
       if (this.offOrigin(page.url())) throw new Error('The page left the app during the accessibility snapshot');
-      const labelIds = new Set(editableLabelIds);
+      const labelCounts = new Map(editableLabelCounts);
       const parents = new Map(nodes.map(({ nodeId, parentId }) => [nodeId, parentId]));
       const domIds = new Map(nodes.map(({ backendDOMNodeId, nodeId }) => [backendDOMNodeId, nodeId]));
+      const listboxes = new Set(nodes.filter(({ role }) => role?.value === 'listbox').map(({ nodeId }) => nodeId));
+      const selectedListboxes = new Set<string>();
+      for (const node of nodes) {
+        if (
+          node.role?.value !== 'option' ||
+          !node.properties?.some(({ name, value }) => name === 'selected' && value.value === true)
+        )
+          continue;
+        for (let id = node.parentId; id; id = parents.get(id)) {
+          if (!listboxes.has(id)) continue;
+          selectedListboxes.add(id);
+          break;
+        }
+      }
       const hasEditable = new Map<string, Set<string>>();
       const editableFields = new Set<string>();
       for (const node of nodes) {
@@ -273,7 +287,7 @@ export class WebDriver implements Driver {
           node.role?.value === 'combobox' ||
           node.role?.value === 'listbox' ||
           node.properties?.some(({ name }) => name === 'editable' || name === 'settable');
-        if (!hasValue || !exposesFieldValue) continue;
+        if (!selectedListboxes.has(node.nodeId) && !(hasValue && exposesFieldValue)) continue;
         editableFields.add(node.nodeId);
         for (let id: string | undefined = node.nodeId; id; id = parents.get(id)) {
           const editable = hasEditable.get(id) ?? new Set<string>();
@@ -294,10 +308,6 @@ export class WebDriver implements Driver {
         const editableContent =
           role?.value === 'StaticText' &&
           (properties?.some(({ name }) => name === 'editable') || insideEditableField(nodeId));
-        const containsOtherEditable = (id: string) => {
-          const editable = hasEditable.get(id);
-          return editable && (editable.size > 1 || !editable.has(nodeId));
-        };
         const referencedNodes =
           source?.attributeValue?.relatedNodes ??
           source?.nativeSourceValue?.relatedNodes ??
@@ -306,11 +316,14 @@ export class WebDriver implements Driver {
         const derivedFromEditable =
           source?.type === 'contents'
             ? hasEditable.has(nodeId)
-            : referencedNodes.some(
-                ({ backendDOMNodeId, idref }) =>
-                  (idref !== undefined && labelIds.has(idref)) ||
-                  containsOtherEditable(domIds.get(backendDOMNodeId) ?? ''),
-              );
+            : referencedNodes.some(({ backendDOMNodeId, idref }) => {
+                const fields = hasEditable.get(domIds.get(backendDOMNodeId) ?? '');
+                const onlySelf = fields?.size === 1 && fields.has(nodeId);
+                const domCount = idref ? (labelCounts.get(idref) ?? 0) : 0;
+                // A native wrapping label excludes its own field, but may include another DOM field.
+                if (source?.nativeSource === 'labelwrapped' && onlySelf && domCount <= 1) return false;
+                return domCount > 0 || fields !== undefined;
+              });
         return [
           {
             id: nodeId,
