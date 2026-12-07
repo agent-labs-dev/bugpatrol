@@ -277,12 +277,22 @@ export class WebDriver implements Driver {
           .evaluateAll(countLabelFields, false),
         ranges.and(rangeValues).evaluateAll(countLabelFields, true),
         page.locator('[contenteditable] [id]').evaluateAll((elements) => {
-          const labels = new Map<string, string | null>();
+          const labels = new Map<string, string[]>();
           for (const element of elements) {
             if (!(element instanceof HTMLElement) || !element.isContentEditable || !element.textContent) continue;
-            const label = element.getAttribute('aria-label')?.trim().replace(/\s+/g, ' ') || null;
-            // An ambiguous ID cannot prove which authored label supplied the name.
-            labels.set(element.id, labels.has(element.id) ? null : label);
+            const root = element.getRootNode();
+            if (
+              !(root instanceof Document || root instanceof ShadowRoot) ||
+              root.getElementById(element.id) !== element
+            )
+              continue;
+            // Separate DOM roots may resolve the same ID to different targets.
+            const authored = labels.has(element.id)
+              ? []
+              : [element, ...Array.from(element.querySelectorAll('[aria-label]'))]
+                  .map((candidate) => candidate.getAttribute('aria-label')?.trim().replace(/\s+/g, ' ') ?? '')
+                  .filter(Boolean);
+            labels.set(element.id, authored);
           }
           return [...labels];
         }),
@@ -353,9 +363,10 @@ export class WebDriver implements Driver {
                   // A reference can use editable text even when the target has no computed name of its own.
                   const targetSource = nameSource(target.name);
                   if (targetSource?.type !== 'attribute' || targetSource.value?.value !== text) return true;
-                } else if (text && idref && editorLabels.has(idref)) {
+                } else if (text && idref) {
                   // Hidden descendants inherit editability in the DOM even when AX omits the property.
-                  if (editorLabels.get(idref) !== text.trim().replace(/\s+/g, ' ')) return true;
+                  const authored = editorLabels.get(idref);
+                  if (authored && !authored.includes(text.trim().replace(/\s+/g, ' '))) return true;
                 }
                 const fields = target && hasEditable.get(target.nodeId);
                 const onlySelf = fields?.size === 1 && fields.has(nodeId);
