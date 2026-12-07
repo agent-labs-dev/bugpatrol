@@ -748,7 +748,7 @@ describe('pull request review', { timeout: 30_000 }, () => {
 
   it('saves complete redacted setup failure output after removing the review worktree', async () => {
     const f = await fixture();
-    vi.stubEnv('SYNTHETIC_INHERITED_SECRET', 'inherited-test-value');
+    vi.stubEnv('SYNTHETIC_INHERITED_SECRET', 'synthetic-credential-inherited');
     vi.stubEnv('SYNTHETIC_DECLARED_SECRET', 'split-test-value');
     try {
       const config = parseConfig({
@@ -779,10 +779,13 @@ describe('pull request review', { timeout: 30_000 }, () => {
       expect(output).not.toContain('synthetic-credential');
       expect(output).toContain('{{SYNTHETIC_DECLARED_SECRET}}');
       expect(output).toContain('{{SYNTHETIC_INHERITED_SECRET}}');
-      expect(output).not.toContain('inherited-test-value');
+      expect(output).not.toContain('synthetic-credential-inherited');
       expect(output).not.toContain('split-test');
       expect(record?.error).not.toContain('synthetic-credential');
       expect((await git(f.source, 'worktree', 'list')).split('\n')).toHaveLength(1);
+      await expect(reviewPullRequest(f.root, config, 7, { gh: fakeGh().gh, dryRun: true })).rejects.toThrow(
+        `Full failed setup command output: ${file}`,
+      );
     } finally {
       vi.unstubAllEnvs();
       await rm(f.root, { recursive: true, force: true });
@@ -831,6 +834,19 @@ describe('pull request review', { timeout: 30_000 }, () => {
       await expect(run()).rejects.toThrow('comes from a fork');
     } finally {
       vi.unstubAllEnvs();
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects REST review metadata from a different host with the same repository name', async () => {
+    const f = await fixture({ enabled: false, repo: 'github.com/o/r' });
+    try {
+      await git(f.source, 'remote', 'set-url', 'origin', 'https://ghe.example/o/r.git');
+      await git(f.source, 'remote', 'set-url', '--add', 'origin', 'https://github.com/o/r.git');
+      await expect(reviewPullRequest(f.root, f.config, 7, { gh: fakeGh().gh, dryRun: true })).rejects.toThrow(
+        'GitHub host github.com differs from origin ghe.example',
+      );
+    } finally {
       await rm(f.root, { recursive: true, force: true });
     }
   });

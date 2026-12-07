@@ -136,15 +136,42 @@ export class Vars {
     );
   }
 
+  private secretEntries(): [string, string][] {
+    return [...this.entries(), ...this.historicalValues, ...this.configValues.entries()].filter(
+      ([name, secret]) => secret.length > 0 && !this.responseNames.has(name) && this.publicValues.get(name) !== secret,
+    );
+  }
+
+  setupRedactor(env: NodeJS.ProcessEnv): (text: string) => string {
+    const names = new Map<string, string>();
+    for (const [name, secret] of this.secretEntries()) names.set(secret, name);
+    for (const [name, secret] of Object.entries(env)) {
+      if (secret && !names.has(secret)) names.set(secret, name);
+    }
+    const patterns = [...names.keys()].sort((a, b) => b.length - a.length);
+    if (patterns.length === 0) return (text) => text;
+    const escaped = patterns.map((secret) => secret.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    // Look ahead at each offset so overlapping secret values are covered in full.
+    const matcher = new RegExp(`(?=(${escaped.join('|')}))`, 'g');
+    return (text) => {
+      const parts: string[] = [];
+      let end = 0;
+      for (const match of text.matchAll(matcher)) {
+        const secret = match[1]!;
+        if (match.index >= end) parts.push(text.slice(end, match.index), `{{${names.get(secret)}}}`);
+        end = Math.max(end, match.index + secret.length);
+      }
+      parts.push(text.slice(end));
+      return parts.join('');
+    };
+  }
+
   redact(value: unknown): unknown {
     if (Buffer.isBuffer(value)) {
       return value;
     }
     if (typeof value === 'string') {
-      const entries = [...this.entries(), ...this.historicalValues, ...this.configValues.entries()].filter(
-        ([name, secret]) =>
-          secret.length > 0 && !this.responseNames.has(name) && this.publicValues.get(name) !== secret,
-      );
+      const entries = this.secretEntries();
       entries.sort((a, b) => b[1].length - a[1].length);
       let result = value;
       for (const [name, secret] of entries) {

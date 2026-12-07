@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { type Contract, loadContract } from '@bugpatrol/contract';
 import { type AppCommand, type AppConfig, ConfigError, InfrastructureError } from '@bugpatrol/core';
 import { type ReadOnlyProxy, readOnlyOptions, startReadOnlyProxy, WriteLog } from '@bugpatrol/drivers';
-import { Vars } from './vars.js';
+import type { Vars } from './vars.js';
 
 /** A secret capture shorter than this also matches ordinary numbers and words of the app's output. */
 const SHORT_SECRET = 6;
@@ -44,8 +44,9 @@ export async function startApp(app: AppConfig, opts: Options): Promise<RunningAp
     const shell = opts.vars.resolveConfig(command.run);
     const configuredCwd = resolve(opts.root, opts.vars.resolveConfig(command.cwd ?? '.'));
     const cwd = opts.source && configuredCwd === configuredSource ? opts.source : configuredCwd;
+    const inheritedEnv = { ...process.env };
     const env = {
-      ...process.env,
+      ...inheritedEnv,
       ...Object.fromEntries(opts.vars.entries()),
       BUGPATROL_SOURCE: effectiveSource,
       BUGHUNTERS_SOURCE: effectiveSource,
@@ -193,17 +194,16 @@ export async function startApp(app: AppConfig, opts: Options): Promise<RunningAp
         killGroup(child);
       }
       // A child can print inherited credentials even if app.secrets does not list them.
-      const inherited = new Vars(Object.keys(process.env), process.env);
-      const redact = (text: string) => inherited.redact(opts.vars.redact(text)) as string;
+      const redact = opts.vars.setupRedactor(inheritedEnv);
       const redacted = [stdout, stderr].filter(Boolean).map(redact).join('\n');
       const tail = redacted.trim().split('\n').slice(-20).join('\n').slice(-4_000);
-      const message = opts.vars.redact(`${phase} command \`${shell}\` failed: ${String(cause)}`);
+      const message = redact(`${phase} command \`${shell}\` failed: ${String(cause)}`);
       let artifact = '';
       if (phase === 'Setup' && opts.saveSetupFailure && redacted) {
         try {
           artifact = `\nFull failed setup command output: ${await opts.saveSetupFailure(redacted)}`;
         } catch (error) {
-          artifact = `\nCould not save full setup output: ${opts.vars.redact(String(error))}`;
+          artifact = `\nCould not save full setup output: ${redact(String(error))}`;
         }
       }
       throw new InfrastructureError(`${message}${artifact}\n${tail}`);

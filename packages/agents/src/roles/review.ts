@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { appendFile, lstat, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import {
@@ -248,8 +248,11 @@ async function readPullRequestView(
   number: number,
   claims: boolean,
 ): Promise<PullRequestView> {
-  const fields = `title,body,url,baseRefName,isCrossRepository${claims ? ',closingIssuesReferences' : ''}`;
-  return JSON.parse(await gh(['pr', 'view', String(number), '--repo', repo, '--json', fields], { cwd: source }));
+  const fields = `title,body,url,baseRefName,isCrossRepository,headRefOid${claims ? ',closingIssuesReferences' : ''}`;
+  const { headRefOid, ...view } = JSON.parse(
+    await gh(['pr', 'view', String(number), '--repo', repo, '--json', fields], { cwd: source }),
+  ) as PullRequestView & { headRefOid: string };
+  return { ...view, headSha: headRefOid };
 }
 
 async function dryRunTarget(
@@ -257,7 +260,8 @@ async function dryRunTarget(
   configuredRepo?: string,
 ): Promise<{ repo: string; host: string } | undefined> {
   // Read the configured URL before git applies any transport rewrite (for example, HTTPS to SSH).
-  const origin = await git(source, 'config', '--get', 'remote.origin.url').catch(() => '');
+  const origins = await git(source, 'config', '--get-all', 'remote.origin.url').catch(() => '');
+  const origin = origins.split('\n')[0]!;
   const requestedRepo = (configuredRepo || process.env.GH_REPO)?.replace(/\/$/, '');
   const ssh = /^(?:[^@/]+@)?([^:/]+):([^/].*)$/.exec(origin);
   const url = URL.canParse(origin) ? new URL(origin) : undefined;
@@ -271,6 +275,8 @@ async function dryRunTarget(
   if (!/^[^/]+\/[^/]+$/.test(repo)) throw new ConfigError('Expected a GitHub repository in [HOST/]OWNER/REPO format.');
   if (remoteRepo && remoteRepo.toLowerCase() !== repo.toLowerCase())
     throw new ConfigError(`GitHub repository ${repo} differs from origin ${remoteRepo}. Use a checkout of ${repo}.`);
+  if (originHost && originHost.toLowerCase() !== host.toLowerCase())
+    throw new ConfigError(`GitHub host ${host} differs from origin ${originHost}. Use a checkout on ${host}.`);
   return { repo, host };
 }
 
@@ -445,8 +451,14 @@ async function withBuild<T>(
         async saveSetupFailure(output) {
           const dir = paths.reviewDir(root, ctx.pr.number, config.profile);
           await mkdir(dir, { recursive: true });
-          const file = join(dir, `setup-${name}-${randomBytes(8).toString('hex')}.log`);
-          await writeFile(file, output, { flag: 'wx', mode: 0o600 });
+          const file = join(dir, `setup-${name}.log`);
+          const temporary = `${file}.${randomBytes(8).toString('hex')}`;
+          try {
+            await writeFile(temporary, output, { flag: 'wx', mode: 0o600 });
+            await rename(temporary, file);
+          } finally {
+            await rm(temporary, { force: true });
+          }
           return file;
         },
       });
