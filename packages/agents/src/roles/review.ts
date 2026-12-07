@@ -278,7 +278,7 @@ async function reviewTarget(
   if (originHost && originHost.toLowerCase() !== host.toLowerCase()) {
     // SSH's effective HostName can establish that the origin is a local alias.
     const sshConfig =
-      ssh || url?.protocol === 'ssh:'
+      (ssh || url?.protocol === 'ssh:') && /^[a-z0-9_][a-z0-9_.-]*$/i.test(originHost)
         ? await exec('ssh', ['-G', '--', originHost], { cwd: source, timeout: 2_000 }).catch(() => undefined)
         : undefined;
     const effectiveHost = /^hostname (\S+)$/m.exec(sshConfig?.stdout ?? '')?.[1]?.toLowerCase();
