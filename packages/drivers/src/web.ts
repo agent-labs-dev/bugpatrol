@@ -238,18 +238,83 @@ export class WebDriver implements Driver {
     await this.stayInApp(page);
     const cdp = await page.context().newCDPSession(page);
     try {
-      // Playwright ARIA snapshots include raw password input values.
-      // Chromium's native accessibility tree masks them before projection.
-      const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+      // Hidden fields can contribute to a referenced label without appearing as editable in the AX tree.
+      // Record their ancestor IDs without copying form values out of the page.
+      const [{ nodes }, editableLabelIds] = await Promise.all([
+        cdp.send('Accessibility.getFullAXTree'),
+        page.locator('input, textarea, [contenteditable]').evaluateAll((elements) => {
+          const ids = new Set<string>();
+          for (const element of elements) {
+            if (element instanceof HTMLInputElement && ['button', 'submit', 'reset', 'image'].includes(element.type))
+              continue;
+            const value =
+              element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
+                ? element.value
+                : element instanceof HTMLElement && element.isContentEditable && element.textContent;
+            if (!value) continue;
+            for (let ancestor: Element | null = element; ancestor; ancestor = ancestor.parentElement) {
+              if (ancestor.id) ids.add(ancestor.id);
+            }
+          }
+          return [...ids];
+        }),
+      ]);
       if (this.offOrigin(page.url())) throw new Error('The page left the app during the accessibility snapshot');
-      return nodes.flatMap(({ nodeId, parentId, ignored, role, name }) => {
+      const labelIds = new Set(editableLabelIds);
+      const parents = new Map(nodes.map(({ nodeId, parentId }) => [nodeId, parentId]));
+      const domIds = new Map(nodes.map(({ backendDOMNodeId, nodeId }) => [backendDOMNodeId, nodeId]));
+      const hasEditable = new Map<string, Set<string>>();
+      const editableFields = new Set<string>();
+      for (const node of nodes) {
+        if (!node.value?.value || !node.properties?.some(({ name }) => name === 'editable')) continue;
+        editableFields.add(node.nodeId);
+        for (let id: string | undefined = node.nodeId; id; id = parents.get(id)) {
+          const editable = hasEditable.get(id) ?? new Set<string>();
+          editable.add(node.nodeId);
+          hasEditable.set(id, editable);
+        }
+      }
+      const insideEditableField = (nodeId: string) => {
+        for (let id: string | undefined = nodeId; id; id = parents.get(id)) {
+          if (editableFields.has(id)) return true;
+        }
+        return false;
+      };
+      // Related/contents sources can incorporate a field value even if the named node is not editable.
+      return nodes.flatMap(({ nodeId, parentId, ignored, role, name, properties }) => {
         if (role?.value === 'InlineTextBox') return [];
+        const source = name?.sources?.find(({ superseded, value }) => !superseded && value?.value);
+        const editableContent =
+          role?.value === 'StaticText' &&
+          (properties?.some(({ name }) => name === 'editable') || insideEditableField(nodeId));
+        const containsOtherEditable = (id: string) => {
+          const editable = hasEditable.get(id);
+          return editable && (editable.size > 1 || !editable.has(nodeId));
+        };
+        const referencedNodes =
+          source?.attributeValue?.relatedNodes ??
+          source?.nativeSourceValue?.relatedNodes ??
+          source?.value?.relatedNodes ??
+          [];
+        const derivedFromEditable =
+          source?.type === 'contents'
+            ? hasEditable.has(nodeId)
+            : referencedNodes.some(
+                ({ backendDOMNodeId, idref }) =>
+                  (idref !== undefined && labelIds.has(idref)) ||
+                  containsOtherEditable(domIds.get(backendDOMNodeId) ?? ''),
+              );
         return [
           {
             id: nodeId,
             parentId,
             role: String(role?.value ?? 'none'),
-            name: !ignored && name?.value ? this.redact(String(name.value)) : undefined,
+            name:
+              !ignored && name?.value
+                ? editableContent || derivedFromEditable
+                  ? '[redacted]'
+                  : this.redact(String(name.value))
+                : undefined,
           },
         ];
       });

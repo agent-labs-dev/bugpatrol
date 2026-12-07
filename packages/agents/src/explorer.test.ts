@@ -77,6 +77,52 @@ describe('the accessibility snapshot tool', () => {
       content: [{ type: 'text', text: '[{"id":"1","role":"StaticText","name":"Hello {{FIXTURE_TOKEN}}"}]' }],
     });
   });
+
+  it('bounds each reply and continues one frozen snapshot across a long name', async () => {
+    const vars = new Vars();
+    const secret = 'long secret with "quotes"';
+    vars.set('TOKEN', secret);
+    const name = `${'x'.repeat(7900)}${secret}${'😀'.repeat(5000)}tail`;
+    let calls = 0;
+    const driver = Object.assign(new FakeDriver({ home: { elements: [] } }), {
+      async accessibilitySnapshot() {
+        return [{ id: String(++calls), role: 'StaticText', name }];
+      },
+    });
+    const session = new AgentSession(
+      root,
+      parseConfig({ version: 1, app: { connect: { url: 'fake://home' } } }),
+      vars,
+      'test-session',
+      'explorer',
+      driver,
+    );
+    const tool = explorerTools(session).find((candidate) => candidate.name === 'accessibility_snapshot')!;
+    const read = async (cursor?: string) => {
+      const reply = await tool.run(cursor === undefined ? {} : { cursor });
+      const part = reply.content[0];
+      if (part?.type !== 'text') throw new Error('Expected a text response');
+      expect(part.text.length).toBeLessThanOrEqual(8000);
+      expect(part.text).not.toContain(secret);
+      expect(Buffer.from(part.text).toString()).toBe(part.text);
+      const continuation = /^Next cursor: (.+)\n/.exec(part.text);
+      return { cursor: continuation?.[1], chunk: part.text.slice(continuation?.[0].length ?? 0) };
+    };
+
+    const first = await read();
+    expect(first.cursor).toBeDefined();
+    const second = await read(first.cursor);
+    expect(second.cursor).toBeDefined();
+    const last = await read(second.cursor);
+    expect(last.cursor).toBeUndefined();
+    expect(calls).toBe(1);
+    expect(JSON.parse(first.chunk + second.chunk + last.chunk)).toEqual([
+      { id: '1', role: 'StaticText', name: name.replace(secret, '{{TOKEN}}') },
+    ]);
+
+    await read();
+    expect(await tool.run({ cursor: first.cursor })).toMatchObject({ isError: true });
+  });
 });
 
 describe('a session that could not test the app', () => {

@@ -73,6 +73,19 @@ describe('DOM driver', () => {
         <div aria-hidden="true">Hidden evidence</div>
         <input type="password" aria-label="Password" value="sensitive-password">
         <input type="password" role="button" aria-label="Alternate password" value="another-password">
+        <input aria-label="One character" value="a">
+        <input readonly value="private readonly value">
+        <textarea disabled>private disabled value</textarea>
+        <button aria-label="Save data">Save</button>
+        <textarea aria-label="Notes" style="position:absolute;top:4000px">private textarea text</textarea>
+        <div contenteditable>private editable <b>fragment</b></div>
+        <label>Account <input value="primary account"><input value="private wrapped account"></label>
+        <label>Safe label <input value="another private value"></label>
+        <input id="supplied-value" value="private input value">
+        <button aria-labelledby="supplied-value">Read supplied value</button>
+        <input hidden id="hidden-value" value="private hidden value">
+        <span id="hidden-prefix">Prefix</span>
+        <button aria-labelledby="hidden-prefix hidden-value">Read hidden value</button>
       `);
       const driver = new FixtureDriver({ url: '', viewport: { width: 800, height: 600 } });
       driver.bind(browser, context, snapshotPage);
@@ -90,6 +103,18 @@ describe('DOM driver', () => {
       expect(serialized).not.toContain('Hidden evidence');
       expect(serialized).not.toContain('sensitive-password');
       expect(serialized).not.toContain('another-password');
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: 'Save data' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'textbox', name: 'Notes' }));
+      expect(serialized).not.toContain('private textarea text');
+      expect(serialized).not.toContain('private readonly value');
+      expect(serialized).not.toContain('private disabled value');
+      expect(serialized).not.toContain('private editable');
+      expect(serialized).not.toContain('fragment');
+      expect(serialized).not.toContain('private input value');
+      expect(serialized).not.toContain('private hidden value');
+      expect(serialized).not.toContain('private wrapped account');
+      expect(serialized).not.toContain('another private value');
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'textbox', name: 'Safe label' }));
     } finally {
       await snapshotPage.close();
     }
