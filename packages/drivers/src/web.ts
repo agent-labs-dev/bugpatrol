@@ -6,7 +6,7 @@ import { type Browser, type BrowserContext, type CDPSession, chromium, errors, t
 import { observeDom, observeVisibleText, resolveTarget, stepFor } from './dom.js';
 import { guardBrowser, type ReadOnlyOptions } from './readonly.js';
 import { sampleFile } from './samples.js';
-import type { ActResult, Driver, DriverAction, Observation, UiElement } from './types.js';
+import type { AccessibilityNode, ActResult, Driver, DriverAction, Observation, UiElement } from './types.js';
 import { encodeFrames, type Frame, hasFfmpeg } from './video.js';
 
 /**
@@ -231,6 +231,229 @@ export class WebDriver implements Driver {
 
   private redact(value: string): string {
     return (this.options.redact ?? ((text: string) => text))(value);
+  }
+
+  async accessibilitySnapshot(): Promise<AccessibilityNode[]> {
+    const page = this.activePage();
+    await this.stayInApp(page);
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      // Hidden fields can contribute to a referenced label without appearing as editable in the AX tree.
+      // Count the fields under each ancestor ID without copying form values out of the page.
+      const countLabelFields = (elements: Element[], ariaFields: boolean) => {
+        const counts = new Map<string, number>();
+        for (const element of elements) {
+          if (element instanceof HTMLInputElement && ['button', 'submit', 'reset', 'image'].includes(element.type))
+            continue;
+          const nativeValue =
+            element instanceof HTMLSelectElement
+              ? element.selectedOptions.length > 0
+              : element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
+                ? Boolean(element.value)
+                : (element instanceof HTMLMeterElement && element.hasAttribute('value')) ||
+                  (element instanceof HTMLElement && element.isContentEditable && Boolean(element.textContent));
+          // Count a field found by both locators only once.
+          if (ariaFields ? nativeValue : !nativeValue) continue;
+          let ancestor: Element | null = element;
+          while (ancestor) {
+            if (ancestor.id) counts.set(ancestor.id, (counts.get(ancestor.id) ?? 0) + 1);
+            const root = ancestor.getRootNode();
+            ancestor =
+              ancestor.assignedSlot ?? ancestor.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
+          }
+        }
+        return [...counts];
+      };
+      const includeHidden = { includeHidden: true };
+      const ranges = page
+        .getByRole('slider', includeHidden)
+        .or(page.getByRole('spinbutton', includeHidden))
+        .or(page.getByRole('scrollbar', includeHidden))
+        .or(page.getByRole('progressbar', includeHidden))
+        .or(page.getByRole('meter', includeHidden));
+      const rangeValues = page.locator(
+        '[aria-valuetext]:not([aria-valuetext=""]), [aria-valuenow]:not([aria-valuenow=""])',
+      );
+      const customTextFields = page
+        .getByRole('textbox', includeHidden)
+        .or(page.getByRole('searchbox', includeHidden))
+        .or(page.getByRole('combobox', includeHidden))
+        // The custom control can supply its current value as text or an accessible name.
+        .and(page.locator(':not(input, textarea, select)'));
+      const ariaFields = ranges.and(rangeValues).or(customTextFields);
+      const [{ nodes }, editableLabelCounts, ariaLabelCounts, editorDescendants] = await Promise.all([
+        cdp.send('Accessibility.getFullAXTree'),
+        page
+          .locator('input, textarea, select, meter[value], [contenteditable], [aria-valuetext], [aria-valuenow]')
+          .evaluateAll(countLabelFields, false),
+        ariaFields.evaluateAll(countLabelFields, true),
+        page.locator('[contenteditable] [id]').evaluateAll((elements) => {
+          const ids = new Set<string>();
+          for (const element of elements) {
+            // SVG and other non-HTML descendants inherit the nearest HTML ancestor's editing state.
+            let htmlAncestor: Element | null = element;
+            while (htmlAncestor && !(htmlAncestor instanceof HTMLElement)) htmlAncestor = htmlAncestor.parentElement;
+            if (!htmlAncestor?.isContentEditable || !element.textContent) continue;
+            const root = element.getRootNode();
+            if ((root instanceof Document || root instanceof ShadowRoot) && root.getElementById(element.id) === element)
+              ids.add(element.id);
+          }
+          return [...ids];
+        }),
+      ]);
+      if (this.offOrigin(page.url())) throw new Error('The page left the app during the accessibility snapshot');
+      const labelCounts = new Map(editableLabelCounts);
+      for (const [id, count] of ariaLabelCounts) labelCounts.set(id, (labelCounts.get(id) ?? 0) + count);
+      const editorIds = new Set(editorDescendants);
+      const parents = new Map(nodes.map(({ nodeId, parentId }) => [nodeId, parentId]));
+      const nodesByDomId = new Map(nodes.map((node) => [node.backendDOMNodeId, node]));
+      const listboxes = new Set(nodes.filter(({ role }) => role?.value === 'listbox').map(({ nodeId }) => nodeId));
+      const selectedListboxes = new Set<string>();
+      for (const node of nodes) {
+        if (
+          node.role?.value !== 'option' ||
+          !node.properties?.some(({ name, value }) => name === 'selected' && value.value === true)
+        )
+          continue;
+        for (let id = node.parentId; id; id = parents.get(id)) {
+          if (!listboxes.has(id)) continue;
+          selectedListboxes.add(id);
+          break;
+        }
+      }
+      const hasEditable = new Map<string, Set<string>>();
+      const editableFields = new Set<string>();
+      for (const node of nodes) {
+        const hasValue = node.value?.value !== undefined && node.value.value !== '';
+        const exposesFieldValue =
+          node.role?.value === 'combobox' ||
+          node.role?.value === 'listbox' ||
+          node.properties?.some(({ name }) => name === 'editable' || name === 'settable');
+        if (!selectedListboxes.has(node.nodeId) && !(hasValue && exposesFieldValue)) continue;
+        editableFields.add(node.nodeId);
+        for (let id: string | undefined = node.nodeId; id; id = parents.get(id)) {
+          const editable = hasEditable.get(id) ?? new Set<string>();
+          editable.add(node.nodeId);
+          hasEditable.set(id, editable);
+        }
+      }
+      const insideEditableField = (nodeId: string) => {
+        for (let id: string | undefined = nodeId; id; id = parents.get(id)) {
+          if (editableFields.has(id)) return true;
+        }
+        return false;
+      };
+      const nameSource = (name: (typeof nodes)[number]['name']) =>
+        name?.sources?.find(({ superseded, value }) => !superseded && value?.value);
+      const relatedNameNodes = (source: ReturnType<typeof nameSource>) =>
+        source?.attributeValue?.relatedNodes ??
+        source?.nativeSourceValue?.relatedNodes ??
+        source?.value?.relatedNodes ??
+        [];
+      const uncertainLabelTargets = new Set<number>();
+      for (const { ignored, name } of nodes) {
+        if (ignored) continue;
+        const source = nameSource(name);
+        if (source?.attribute !== 'aria-labelledby') continue;
+        for (const { backendDOMNodeId, idref, text } of relatedNameNodes(source)) {
+          if (!idref || !text || editorIds.has(idref) || labelCounts.has(idref)) continue;
+          const target = nodesByDomId.get(backendDOMNodeId);
+          if (!target || target.ignored || nameSource(target.name)?.value?.value !== text) {
+            uncertainLabelTargets.add(backendDOMNodeId);
+          }
+        }
+      }
+      // Playwright cannot inspect closed shadow roots. Check the exact AX target and its subtree,
+      // since the same ID can also exist in a public DOM root and a host can contribute shadow text.
+      const closedShadowTargets = new Set<number>();
+      await Promise.all(
+        [...uncertainLabelTargets].map(async (backendNodeId) => {
+          try {
+            const { object } = await cdp.send('DOM.resolveNode', { backendNodeId, objectGroup: 'snapshot-labels' });
+            const { result } = await cdp.send('Runtime.callFunctionOn', {
+              objectId: object.objectId,
+              functionDeclaration: `function () {
+                let root = this.getRootNode();
+                while (root instanceof ShadowRoot) {
+                  if (root.mode === 'closed') return true;
+                  root = root.host.getRootNode();
+                }
+                return false;
+              }`,
+              returnByValue: true,
+            });
+            if (result.value === false) {
+              const { node } = await cdp.send('DOM.describeNode', { backendNodeId, depth: -1, pierce: true });
+              const descendants = [node];
+              for (const descendant of descendants) {
+                if (descendant.shadowRootType === 'closed') {
+                  closedShadowTargets.add(backendNodeId);
+                  return;
+                }
+                descendants.push(...(descendant.children ?? []), ...(descendant.shadowRoots ?? []));
+              }
+              return;
+            }
+          } catch {
+            // If the reference cannot be resolved, its source is still unknown.
+          }
+          closedShadowTargets.add(backendNodeId);
+        }),
+      );
+      if (this.offOrigin(page.url())) throw new Error('The page left the app during the accessibility snapshot');
+      // Related/contents sources can incorporate a field value even if the named node is not editable.
+      return nodes.flatMap(({ nodeId, parentId, ignored, role, name, properties }) => {
+        if (role?.value === 'InlineTextBox') return [];
+        const source = nameSource(name);
+        const editable = properties?.some(({ name }) => name === 'editable');
+        const editableContent =
+          (source?.type === 'contents' && editable) ||
+          (role?.value === 'StaticText' && (editable || insideEditableField(nodeId)));
+        const derivedFromEditable =
+          source?.type === 'contents'
+            ? hasEditable.has(nodeId)
+            : relatedNameNodes(source).some(({ backendDOMNodeId, idref, text }) => {
+                const target = nodesByDomId.get(backendDOMNodeId);
+                if (text && target?.properties?.some(({ name }) => name === 'editable')) {
+                  // A reference can use editable text even when the target has no computed name of its own.
+                  const targetSource = nameSource(target.name);
+                  if (targetSource?.type !== 'attribute' || targetSource.value?.value !== text) return true;
+                } else if (text && ((idref && editorIds.has(idref)) || closedShadowTargets.has(backendDOMNodeId))) {
+                  // Hidden nodes can omit the AX source. Matching DOM labels do not prove where the name came from.
+                  return true;
+                } else if (
+                  text &&
+                  !idref &&
+                  source?.attribute === 'aria-labelledby' &&
+                  (!target || target.ignored || nameSource(target.name)?.value?.value !== text)
+                ) {
+                  // Element references set through the DOM can have no ID. Require AX evidence for that name.
+                  return true;
+                }
+                const fields = target && hasEditable.get(target.nodeId);
+                const onlySelf = fields?.size === 1 && fields.has(nodeId);
+                const domCount = idref ? (labelCounts.get(idref) ?? 0) : 0;
+                // A native wrapping label excludes its own field, but may include another DOM field.
+                if (source?.nativeSource === 'labelwrapped' && onlySelf && domCount <= 1) return false;
+                return domCount > 0 || fields !== undefined;
+              });
+        return [
+          {
+            id: nodeId,
+            parentId,
+            role: String(role?.value ?? 'none'),
+            name:
+              !ignored && name?.value
+                ? editableContent || derivedFromEditable
+                  ? '[redacted]'
+                  : this.redact(String(name.value))
+                : undefined,
+          },
+        ];
+      });
+    } finally {
+      await cdp.detach().catch(() => {});
+    }
   }
 
   async observe(): Promise<Observation> {

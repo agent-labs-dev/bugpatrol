@@ -143,6 +143,13 @@ export type ControlEvent =
   | { kind: 'control-change'; summary: string; owner: 'agent' | 'human' }
   | { kind: 'human-action'; summary: string };
 
+export interface AccessibilityNode {
+  id: string;
+  parentId?: string;
+  role: string;
+  name?: string;
+}
+
 export interface Driver {
   readonly viewerUrl?: string;
   readonly controlVersion?: number;
@@ -154,6 +161,8 @@ export interface Driver {
   /** Connect to an app that `app.setup` already started. */
   connect(): Promise<void>;
   observe(): Promise<Observation>;
+  /** Computed roles and names from the active document, including static text. */
+  accessibilitySnapshot?(): Promise<AccessibilityNode[]>;
   /**
    * API only: the last response as it came, before redaction, for checks that
    * run in this process. It never goes into a tool result, a log, or a file.

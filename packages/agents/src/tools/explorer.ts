@@ -877,6 +877,46 @@ async function recordCell(session: AgentSession, api: ApiDriver, url: string, id
   await session.workspace.writeCoverage(coverage);
 }
 
+const ACCESSIBILITY_PAGE_CHARS = 8000;
+
+function accessibilityTool(session: AgentSession, readSnapshot: () => Promise<unknown>): Tool {
+  let snapshot: { id: string; json: string } | undefined;
+  return {
+    name: 'accessibility_snapshot',
+    description:
+      'Read the top-level active document’s computed accessibility tree, including full accessible names and static text. Names derived from editable values are redacted, as are names whose source cannot be verified in closed shadow DOM. Node IDs identify parents within this snapshot. Use look for interactive refs. If the reply starts with Next cursor, pass that cursor to continue the same JSON. Omit cursor for a new snapshot.',
+    inputSchema: schema({ cursor: string }),
+    async run(input) {
+      const cursor = arg(input, 'cursor');
+      let offset = 0;
+      if (cursor) {
+        const [id, position, extra] = cursor.split(':');
+        offset = Number(position);
+        if (
+          !snapshot ||
+          id !== snapshot.id ||
+          extra !== undefined ||
+          !Number.isSafeInteger(offset) ||
+          offset <= 0 ||
+          offset >= snapshot.json.length
+        ) {
+          return { ...text('Invalid or expired snapshot cursor. Omit cursor to read a new snapshot.'), isError: true };
+        }
+      } else {
+        const json = JSON.stringify(session.vars.redact(await readSnapshot()));
+        snapshot = { id: randomUUID(), json };
+      }
+      const { id, json } = snapshot;
+      if (json.length - offset <= ACCESSIBILITY_PAGE_CHARS) return text(json.slice(offset));
+      const header = (end: number) => `Next cursor: ${id}:${end}\n`;
+      let end = offset + ACCESSIBILITY_PAGE_CHARS - header(json.length).length;
+      // Keep a UTF-16 surrogate pair intact across tool messages.
+      if ((json.codePointAt(end - 1) ?? 0) > 0xffff) end--;
+      return text(header(end) + json.slice(offset, end));
+    },
+  };
+}
+
 /**
  * Tool calls operate on refs; only replayable locators and placeholders enter routines.
  * `replay` goes to each run_routine replay: a build that is not the main build
@@ -888,6 +928,7 @@ export function explorerTools(
 ): Tool[] {
   const api = session.driver instanceof ApiDriver ? session.driver : undefined;
   const browser = session.driver?.platform === 'web' || session.driver?.platform === 'electron';
+  const accessibilitySnapshot = session.driver?.accessibilitySnapshot?.bind(session.driver);
   const cli = session.driver?.platform === 'cli';
   const tools: Tool[] = [
     ...(session.driver?.platform === 'desktop'
@@ -1119,6 +1160,7 @@ export function explorerTools(
           inputSchema: schema({}),
           run: () => observe(session, 'look'),
         },
+    ...(accessibilitySnapshot ? [accessibilityTool(session, accessibilitySnapshot)] : []),
     ...(api
       ? [
           {

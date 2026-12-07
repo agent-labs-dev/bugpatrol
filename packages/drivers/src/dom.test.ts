@@ -62,6 +62,340 @@ describe('DOM driver', () => {
     expect(long?.name.endsWith('Heard: done')).toBe(true);
   });
 
+  it('reads computed accessible names and plain text without exposing hidden text', async () => {
+    const snapshotPage = await context.newPage();
+    try {
+      const name = `${'Message from Nebula: '.repeat(14)}the whole accessible name`;
+      await snapshotPage.setContent(`
+        <div aria-label="Generic container">Heard: a plain response</div>
+        <span hidden id="name">${name}</span>
+        <button aria-labelledby="name">Open</button>
+        <div aria-hidden="true">Hidden evidence</div>
+        <input type="password" aria-label="Password" value="sensitive-password">
+        <input type="password" role="button" aria-label="Alternate password" value="another-password">
+        <input aria-label="One character" value="a">
+        <input readonly value="private readonly value">
+        <textarea disabled>private disabled value</textarea>
+        <button aria-label="Save data">Save</button>
+        <textarea aria-label="Notes" style="position:absolute;top:4000px">private textarea text</textarea>
+        <div contenteditable>private editable <b>fragment</b></div>
+        <label>Account <input value="primary account"><input value="private wrapped account"></label>
+        <label>Safe label <input value="another private value"></label>
+        <input id="supplied-value" value="private input value">
+        <button aria-labelledby="supplied-value">Read supplied value</button>
+        <input hidden id="hidden-value" value="private hidden value">
+        <span id="hidden-prefix">Prefix</span>
+        <button aria-labelledby="hidden-prefix hidden-value">Read hidden value</button>
+      `);
+      const driver = new FixtureDriver({ url: '', viewport: { width: 800, height: 600 } });
+      driver.bind(browser, context, snapshotPage);
+
+      const snapshot = await driver.accessibilitySnapshot();
+
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name }));
+      const container = snapshot.find((node) => node.name === 'Generic container');
+      expect(container?.role).toBe('generic');
+      expect(snapshot).toContainEqual(
+        expect.objectContaining({ parentId: container?.id, role: 'StaticText', name: 'Heard: a plain response' }),
+      );
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'textbox', name: 'Password' }));
+      const serialized = JSON.stringify(snapshot);
+      expect(serialized).not.toContain('Hidden evidence');
+      expect(serialized).not.toContain('sensitive-password');
+      expect(serialized).not.toContain('another-password');
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: 'Save data' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'textbox', name: 'Notes' }));
+      expect(serialized).not.toContain('private textarea text');
+      expect(serialized).not.toContain('private readonly value');
+      expect(serialized).not.toContain('private disabled value');
+      expect(serialized).not.toContain('private editable');
+      expect(serialized).not.toContain('fragment');
+      expect(serialized).not.toContain('private input value');
+      expect(serialized).not.toContain('private hidden value');
+      expect(serialized).not.toContain('private wrapped account');
+      expect(serialized).not.toContain('another private value');
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'textbox', name: 'Safe label' }));
+    } finally {
+      await snapshotPage.close();
+    }
+  });
+
+  it('keeps selection labels but withholds derived selection and date/time input values', async () => {
+    const snapshotPage = await context.newPage();
+    try {
+      await snapshotPage.setContent(`
+        <span id="selection">Pick <select><option selected>Selected option</option><option>Other option</option></select></span>
+        <button aria-labelledby="selection">Open selection</button>
+        <span hidden id="hidden-selection"><select><option value="" selected>Hidden selected value</option></select></span>
+        <button aria-labelledby="hidden-selection">Open hidden selection</button>
+        <input type="date" aria-label="Departure day" value="2026-12-07">
+        <input type="time" aria-label="Departure time" value="13:47">
+        <input type="datetime-local" aria-label="Arrival" value="2027-01-12T16:58">
+        <p>Year 2026</p>
+      `);
+      const driver = new FixtureDriver({ url: '', viewport: { width: 800, height: 600 } });
+      driver.bind(browser, context, snapshotPage);
+
+      const snapshot = await driver.accessibilitySnapshot();
+
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'option', name: 'Selected option' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'option', name: 'Other option' }));
+      expect(snapshot.filter(({ role, name }) => role === 'button' && name === '[redacted]')).toHaveLength(2);
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'Date', name: 'Departure day' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'InputTime', name: 'Departure time' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'DateTime', name: 'Arrival' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'StaticText', name: 'Year 2026' }));
+      const textNames = snapshot.filter(({ role }) => role === 'StaticText').map(({ name }) => name);
+      for (const value of ['07', '12', '2026', '13', '47', '01', '2027', '16', '58']) {
+        expect(textNames).not.toContain(value);
+      }
+      expect(JSON.stringify(snapshot)).not.toContain('Hidden selected value');
+    } finally {
+      await snapshotPage.close();
+    }
+  });
+
+  it('preserves a wrapped select label and masks names derived from a selected ARIA option', async () => {
+    const snapshotPage = await context.newPage();
+    try {
+      await snapshotPage.setContent(`
+        <label id="city-label">Delivery city <select><option value="" selected>Select a city</option></select></label>
+        <label id="other-label">Delivery area <select><option selected>Area</option></select>
+          <input hidden value="private second field">
+        </label>
+        <span id="wrap">Pick <span role="listbox"><span role="option" aria-selected="true">Synthetic selection</span></span></span>
+        <button aria-labelledby="wrap">Read</button>
+      `);
+      const driver = new FixtureDriver({ url: '', viewport: { width: 800, height: 600 } });
+      driver.bind(browser, context, snapshotPage);
+
+      const snapshot = await driver.accessibilitySnapshot();
+
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'combobox', name: 'Delivery city' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'combobox', name: '[redacted]' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'option', name: 'Select a city' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'option', name: 'Synthetic selection' }));
+      const button = snapshot.find(({ role }) => role === 'button');
+      expect(button?.name).toBe('[redacted]');
+    } finally {
+      await snapshotPage.close();
+    }
+  });
+
+  it('redacts contents-derived rich text names while keeping explicit labels', async () => {
+    const snapshotPage = await context.newPage();
+    try {
+      await snapshotPage.setContent(`
+        <div contenteditable>
+          <h2>Private heading</h2>
+          <a href="#">Private link text</a>
+          <a href="#" aria-label="Public link label">Private labeled link text</a>
+        </div>
+      `);
+      const driver = new FixtureDriver({ url: '', viewport: { width: 800, height: 600 } });
+      driver.bind(browser, context, snapshotPage);
+
+      const snapshot = await driver.accessibilitySnapshot();
+
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'heading', name: '[redacted]' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'link', name: '[redacted]' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'link', name: 'Public link label' }));
+      expect(JSON.stringify(snapshot)).not.toContain('Private');
+    } finally {
+      await snapshotPage.close();
+    }
+  });
+
+  it('redacts names that reference editable text while keeping referenced explicit labels', async () => {
+    const snapshotPage = await context.newPage();
+    try {
+      await snapshotPage.setContent(`
+        <div contenteditable>
+          <h2 id="heading">Private heading text</h2>
+          <h2 id="authored" aria-label="Public heading label">Private labeled heading</h2>
+          <span id="wrapper"><h2>Private nested text</h2></span>
+        </div>
+        <button aria-labelledby="heading">Read heading</button>
+        <button aria-labelledby="authored">Read labeled heading</button>
+        <button aria-labelledby="wrapper">Read wrapper</button>
+        <div contenteditable hidden>
+          <h2 id="hidden-heading">Private hidden heading</h2>
+          <h2 id="hidden-authored" aria-label="Public hidden heading label">Private hidden labeled heading</h2>
+          <h2 id="hidden-child"><span aria-label="Public child label">Private child text</span></h2>
+          <h2 id="hidden-unrelated">Private unrelated text<script aria-label="Private unrelated text"></script></h2>
+          <h2 id="hidden-mixed">Private mixed text <span aria-label="Public mixed label">Child text</span></h2>
+          <h2 id="duplicate" aria-label="Public first label">Private first text</h2>
+          <h2 id="duplicate">Private second text</h2>
+          <h2 id="island" contenteditable="false">Public noneditable heading</h2>
+          <svg><text id="editable-svg-text">Private editable SVG text</text></svg>
+          <h2 data-testid="idless-hidden-label">Private IDL heading text</h2>
+          <div contenteditable="false">
+            <svg><text id="noneditable-svg-text">Public noneditable SVG text</text></svg>
+          </div>
+        </div>
+        <button aria-labelledby="hidden-heading">Read hidden heading</button>
+        <button aria-labelledby="hidden-authored">Read labeled hidden heading</button>
+        <button aria-labelledby="hidden-child">Read hidden child</button>
+        <button aria-labelledby="hidden-unrelated">Read hidden unrelated label</button>
+        <button aria-labelledby="hidden-mixed">Read mixed label</button>
+        <button aria-labelledby="duplicate">Read first label</button>
+        <button aria-labelledby="island">Read noneditable heading</button>
+        <button aria-labelledby="editable-svg-text">Read editable SVG text</button>
+        <button aria-labelledby="noneditable-svg-text">Read noneditable SVG text</button>
+        <h2 data-testid="idless-visible-label" aria-label="Public IDL label">Visible heading</h2>
+        <button data-testid="idless-hidden-button">Read IDL heading</button>
+        <button data-testid="idless-visible-button">Read public IDL heading</button>
+      `);
+      await snapshotPage.evaluate(() => {
+        for (const variant of ['hidden', 'visible']) {
+          const button = document.querySelector(`[data-testid="idless-${variant}-button"]`)!;
+          button.ariaLabelledByElements = [document.querySelector(`[data-testid="idless-${variant}-label"]`)!];
+        }
+      });
+      const driver = new FixtureDriver({ url: '', viewport: { width: 800, height: 600 } });
+      driver.bind(browser, context, snapshotPage);
+
+      const snapshot = await driver.accessibilitySnapshot();
+
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: 'Public heading label' }));
+      expect(snapshot).not.toContainEqual(
+        expect.objectContaining({ role: 'button', name: 'Public hidden heading label' }),
+      );
+      expect(snapshot).not.toContainEqual(expect.objectContaining({ role: 'button', name: 'Public child label' }));
+      expect(snapshot).not.toContainEqual(expect.objectContaining({ role: 'button', name: 'Public first label' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: 'Public noneditable heading' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: 'Public noneditable SVG text' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: 'Public IDL label' }));
+      expect(JSON.stringify(snapshot)).not.toContain('Private IDL heading text');
+      expect(JSON.stringify(snapshot)).not.toContain('Private editable SVG text');
+      expect(JSON.stringify(snapshot)).not.toContain('Private unrelated text');
+      expect(snapshot.filter(({ role, name }) => role === 'button' && name === '[redacted]')).toHaveLength(10);
+      expect(JSON.stringify(snapshot)).not.toContain('Private');
+    } finally {
+      await snapshotPage.close();
+    }
+  });
+
+  it('redacts editable references inside a closed shadow root', async () => {
+    const snapshotPage = await context.newPage();
+    try {
+      await snapshotPage.setContent(`
+        <span id="shadow-label" hidden>Public document label</span>
+        <button aria-labelledby="shadow-label">Read document label</button>
+        <div id="shadow-host"></div>
+      `);
+      await snapshotPage.evaluate(() => {
+        const root = document.querySelector('#shadow-host')!.attachShadow({ mode: 'closed' });
+        root.innerHTML = `
+          <div contenteditable hidden><h2 id="shadow-label">Private closed shadow text</h2></div>
+          <button aria-labelledby="shadow-label">Read shadow label</button>
+          <h2 aria-label="Public visible shadow label" id="visible-label">Visible heading</h2>
+          <button aria-labelledby="visible-label">Read visible shadow label</button>
+        `;
+      });
+      const driver = new FixtureDriver({ url: '', viewport: { width: 800, height: 600 } });
+      driver.bind(browser, context, snapshotPage);
+
+      const snapshot = await driver.accessibilitySnapshot();
+
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: 'Public document label' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: 'Public visible shadow label' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: '[redacted]' }));
+      expect(JSON.stringify(snapshot)).not.toContain('Private closed shadow text');
+    } finally {
+      await snapshotPage.close();
+    }
+  });
+
+  it.each(['open', 'closed'] as const)('redacts labels backed by a live field in a %s shadow root', async (mode) => {
+    const snapshotPage = await context.newPage();
+    try {
+      await snapshotPage.setContent(`
+        <span id="hidden-label" hidden><span id="shadow-host"></span></span>
+        <button aria-labelledby="hidden-label">Read label</button>
+      `);
+      await snapshotPage.evaluate((mode) => {
+        const root = document.querySelector('#shadow-host')!.attachShadow({ mode });
+        root.innerHTML = '<span>Account <input value="initial account"></span>';
+        root.querySelector('input')!.value = 'current private account';
+      }, mode);
+      const driver = new FixtureDriver({ url: '', viewport: { width: 800, height: 600 } });
+      driver.bind(browser, context, snapshotPage);
+
+      const snapshot = await driver.accessibilitySnapshot();
+
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: '[redacted]' }));
+      expect(JSON.stringify(snapshot)).not.toContain('current private account');
+    } finally {
+      await snapshotPage.close();
+    }
+  });
+
+  it.each([
+    ['textbox', 'text'],
+    ['searchbox', 'text'],
+    ['combobox', 'text'],
+    ['combobox', 'aria-label'],
+  ])('redacts labels backed by a custom %s %s value', async (role, source) => {
+    const snapshotPage = await context.newPage();
+    try {
+      await snapshotPage.setContent(`
+        <span id="hidden-label" hidden><span id="custom-field" role="${role}"></span></span>
+        <button aria-labelledby="hidden-label">Read label</button>
+      `);
+      await snapshotPage.locator('#custom-field').evaluate((element, source) => {
+        if (source === 'text') element.textContent = 'current private value';
+        else element.setAttribute('aria-label', 'current private value');
+      }, source);
+      const driver = new FixtureDriver({ url: '', viewport: { width: 800, height: 600 } });
+      driver.bind(browser, context, snapshotPage);
+
+      const snapshot = await driver.accessibilitySnapshot();
+
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: '[redacted]' }));
+      expect(JSON.stringify(snapshot)).not.toContain('current private value');
+    } finally {
+      await snapshotPage.close();
+    }
+  });
+
+  it('redacts hidden range values used as button names', async () => {
+    const snapshotPage = await context.newPage();
+    try {
+      await snapshotPage.setContent(`
+        <span id="hidden-slider" hidden>
+          <span role="unknown slider" aria-valuenow="43" aria-valuetext="Private slider value"></span>
+        </span>
+        <button aria-labelledby="hidden-slider">Read slider</button>
+        <span id="uppercase-slider" hidden>
+          <span role="SLIDER" aria-valuetext="Private uppercase slider value"></span>
+        </span>
+        <button aria-labelledby="uppercase-slider">Read uppercase slider</button>
+        <span id="hidden-meter" hidden><meter value="0.5"></meter></span>
+        <button aria-labelledby="hidden-meter">Read meter</button>
+        <span id="text-meter" hidden><meter aria-valuetext="Private meter value"></meter></span>
+        <button aria-labelledby="text-meter">Read meter text</button>
+        <span id="hidden-button" hidden>
+          <span role="button slider" aria-valuenow="43">Public button label</span>
+        </span>
+        <button aria-labelledby="hidden-button">Read button label</button>
+        <button aria-label="Independent label">Another button</button>
+      `);
+      const driver = new FixtureDriver({ url: '', viewport: { width: 800, height: 600 } });
+      driver.bind(browser, context, snapshotPage);
+
+      const snapshot = await driver.accessibilitySnapshot();
+
+      expect(snapshot.filter(({ role, name }) => role === 'button' && name === '[redacted]')).toHaveLength(4);
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: 'Public button label' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: 'Independent label' }));
+      expect(JSON.stringify(snapshot)).not.toContain('Private');
+      expect(snapshot.some(({ name }) => name === '0.5')).toBe(false);
+    } finally {
+      await snapshotPage.close();
+    }
+  });
+
   it('resolves locators in priority order and marks point fallback degraded', async () => {
     const byId = await resolveTarget(page, { testId: 'save', role: 'button', name: 'Other' });
     expect(await byId.locator?.getAttribute('data-testid')).toBe('save');
