@@ -307,6 +307,52 @@ describe('DOM driver', () => {
     }
   });
 
+  it.each(['open', 'closed'] as const)('redacts labels backed by a live field in a %s shadow root', async (mode) => {
+    const snapshotPage = await context.newPage();
+    try {
+      await snapshotPage.setContent(`
+        <span id="hidden-label" hidden><span id="shadow-host"></span></span>
+        <button aria-labelledby="hidden-label">Read label</button>
+      `);
+      await snapshotPage.evaluate((mode) => {
+        const root = document.querySelector('#shadow-host')!.attachShadow({ mode });
+        root.innerHTML = '<span>Account <input value="initial account"></span>';
+        root.querySelector('input')!.value = 'current private account';
+      }, mode);
+      const driver = new FixtureDriver({ url: '', viewport: { width: 800, height: 600 } });
+      driver.bind(browser, context, snapshotPage);
+
+      const snapshot = await driver.accessibilitySnapshot();
+
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: '[redacted]' }));
+      expect(JSON.stringify(snapshot)).not.toContain('current private account');
+    } finally {
+      await snapshotPage.close();
+    }
+  });
+
+  it.each(['textbox', 'searchbox', 'combobox'])('redacts labels backed by a custom %s value', async (role) => {
+    const snapshotPage = await context.newPage();
+    try {
+      await snapshotPage.setContent(`
+        <span id="hidden-label" hidden><span id="custom-field" role="${role}"></span></span>
+        <button aria-labelledby="hidden-label">Read label</button>
+      `);
+      await snapshotPage.locator('#custom-field').evaluate((element) => {
+        element.textContent = 'current private value';
+      });
+      const driver = new FixtureDriver({ url: '', viewport: { width: 800, height: 600 } });
+      driver.bind(browser, context, snapshotPage);
+
+      const snapshot = await driver.accessibilitySnapshot();
+
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: '[redacted]' }));
+      expect(JSON.stringify(snapshot)).not.toContain('current private value');
+    } finally {
+      await snapshotPage.close();
+    }
+  });
+
   it('redacts hidden range values used as button names', async () => {
     const snapshotPage = await context.newPage();
     try {

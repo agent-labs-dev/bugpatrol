@@ -240,7 +240,7 @@ export class WebDriver implements Driver {
     try {
       // Hidden fields can contribute to a referenced label without appearing as editable in the AX tree.
       // Count the fields under each ancestor ID without copying form values out of the page.
-      const countLabelFields = (elements: Element[], ariaRanges: boolean) => {
+      const countLabelFields = (elements: Element[], ariaFields: boolean) => {
         const counts = new Map<string, number>();
         for (const element of elements) {
           if (element instanceof HTMLInputElement && ['button', 'submit', 'reset', 'image'].includes(element.type))
@@ -253,9 +253,13 @@ export class WebDriver implements Driver {
                 : (element instanceof HTMLMeterElement && element.hasAttribute('value')) ||
                   (element instanceof HTMLElement && element.isContentEditable && Boolean(element.textContent));
           // Count a field found by both locators only once.
-          if (ariaRanges ? nativeValue : !nativeValue) continue;
-          for (let ancestor: Element | null = element; ancestor; ancestor = ancestor.parentElement) {
+          if (ariaFields ? nativeValue : !nativeValue) continue;
+          let ancestor: Element | null = element;
+          while (ancestor) {
             if (ancestor.id) counts.set(ancestor.id, (counts.get(ancestor.id) ?? 0) + 1);
+            const root = ancestor.getRootNode();
+            ancestor =
+              ancestor.assignedSlot ?? ancestor.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
           }
         }
         return [...counts];
@@ -270,12 +274,18 @@ export class WebDriver implements Driver {
       const rangeValues = page.locator(
         '[aria-valuetext]:not([aria-valuetext=""]), [aria-valuenow]:not([aria-valuenow=""])',
       );
-      const [{ nodes }, editableLabelCounts, rangeLabelCounts, editorDescendants] = await Promise.all([
+      const customTextFields = page
+        .getByRole('textbox', includeHidden)
+        .or(page.getByRole('searchbox', includeHidden))
+        .or(page.getByRole('combobox', includeHidden))
+        .filter({ hasText: /\S/ });
+      const ariaFields = ranges.and(rangeValues).or(customTextFields);
+      const [{ nodes }, editableLabelCounts, ariaLabelCounts, editorDescendants] = await Promise.all([
         cdp.send('Accessibility.getFullAXTree'),
         page
           .locator('input, textarea, select, meter[value], [contenteditable], [aria-valuetext], [aria-valuenow]')
           .evaluateAll(countLabelFields, false),
-        ranges.and(rangeValues).evaluateAll(countLabelFields, true),
+        ariaFields.evaluateAll(countLabelFields, true),
         page.locator('[contenteditable] [id]').evaluateAll((elements) => {
           const ids = new Set<string>();
           for (const element of elements) {
@@ -292,7 +302,7 @@ export class WebDriver implements Driver {
       ]);
       if (this.offOrigin(page.url())) throw new Error('The page left the app during the accessibility snapshot');
       const labelCounts = new Map(editableLabelCounts);
-      for (const [id, count] of rangeLabelCounts) labelCounts.set(id, (labelCounts.get(id) ?? 0) + count);
+      for (const [id, count] of ariaLabelCounts) labelCounts.set(id, (labelCounts.get(id) ?? 0) + count);
       const editorIds = new Set(editorDescendants);
       const parents = new Map(nodes.map(({ nodeId, parentId }) => [nodeId, parentId]));
       const nodesByDomId = new Map(nodes.map((node) => [node.backendDOMNodeId, node]));
@@ -352,8 +362,8 @@ export class WebDriver implements Driver {
           }
         }
       }
-      // Playwright cannot inspect closed shadow roots. Ask about the exact AX target, since the
-      // same ID can also exist in a public DOM root. Return only its root visibility to the driver.
+      // Playwright cannot inspect closed shadow roots. Check the exact AX target and its subtree,
+      // since the same ID can also exist in a public DOM root and a host can contribute shadow text.
       const closedShadowTargets = new Set<number>();
       await Promise.all(
         [...uncertainLabelTargets].map(async (backendNodeId) => {
@@ -371,7 +381,18 @@ export class WebDriver implements Driver {
               }`,
               returnByValue: true,
             });
-            if (result.value === false) return;
+            if (result.value === false) {
+              const { node } = await cdp.send('DOM.describeNode', { backendNodeId, depth: -1, pierce: true });
+              const descendants = [node];
+              for (const descendant of descendants) {
+                if (descendant.shadowRootType === 'closed') {
+                  closedShadowTargets.add(backendNodeId);
+                  return;
+                }
+                descendants.push(...(descendant.children ?? []), ...(descendant.shadowRoots ?? []));
+              }
+              return;
+            }
           } catch {
             // If the reference cannot be resolved, its source is still unknown.
           }
