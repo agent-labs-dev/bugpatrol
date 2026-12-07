@@ -750,6 +750,7 @@ describe('pull request review', { timeout: 30_000 }, () => {
     const f = await fixture();
     vi.stubEnv('SYNTHETIC_INHERITED_SECRET', 'synthetic-credential-inherited');
     vi.stubEnv('SYNTHETIC_DECLARED_SECRET', 'split-test-value');
+    vi.stubEnv('SHLVL', '1');
     try {
       const config = parseConfig({
         version: 1,
@@ -769,6 +770,7 @@ describe('pull request review', { timeout: 30_000 }, () => {
         /Full failed setup command output: (.+\.log)/,
       );
       const record = await f.workspace.readReview(7);
+      expect(record?.error).toContain('failed: Error: exit 1');
       const file = /Full failed setup command output: (.+\.log)/.exec(record?.error ?? '')?.[1];
       expect(file).toBeDefined();
       expect(file!.startsWith(paths.reviewDir(f.root, 7))).toBe(true);
@@ -796,6 +798,8 @@ describe('pull request review', { timeout: 30_000 }, () => {
     { origin: 'https://github.com/o/r.git', repo: undefined, host: 'github.com' },
     { origin: 'git@git.example.com:o/r.git', repo: undefined, host: 'git.example.com' },
     { origin: undefined, repo: 'git.example.com/o/r', host: 'git.example.com' },
+    { origin: 'git@github-work:o/r.git', repo: 'github.com/o/r', host: 'github.com' },
+    { origin: 'ssh://git@github-work/o/r.git', repo: 'github.com/o/r', host: 'github.com' },
   ])('reviews with REST using $origin or the configured repo $repo', async ({ origin, repo, host }) => {
     const f = await fixture({ enabled: false, ...(repo && { repo }) });
     vi.stubEnv('GH_HOST', 'other.example.com');

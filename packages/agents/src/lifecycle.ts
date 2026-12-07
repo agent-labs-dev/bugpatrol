@@ -92,12 +92,12 @@ export async function startApp(app: AppConfig, opts: Options): Promise<RunningAp
     });
     // Wait for `close` rather than `exit` so buffered stdout/stderr chunks finish
     // draining before setup captures are checked (#223).
-    const closed = new Promise<number>((done, reject) => {
+    const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((done, reject) => {
       child.once('error', reject);
-      child.once('close', (code) => {
+      child.once('close', (code, signal) => {
         settled = true;
         matchCaptures();
-        done(code ?? 1);
+        done({ code, signal });
       });
     });
     // Prevent an unhandled rejection when a background command's readiness wait rejects on spawn error.
@@ -106,6 +106,7 @@ export async function startApp(app: AppConfig, opts: Options): Promise<RunningAp
     // background wait cannot surface as an unhandled rejection.
     closed.catch(() => undefined);
     const timeout = setTimeout(() => killGroup(child), command.timeoutMs);
+    let exitFailure: string | undefined;
     try {
       if (command.background) {
         if (command.readyWhen || captures.length > 0) {
@@ -162,9 +163,10 @@ export async function startApp(app: AppConfig, opts: Options): Promise<RunningAp
         children.push(child);
         void closed.catch(() => undefined);
       } else {
-        const code = await closed;
+        const { code, signal } = await closed;
         if (code !== 0) {
-          throw new Error(`exit ${code}`);
+          exitFailure = signal ? `signal ${signal}` : `exit ${code ?? 1}`;
+          throw new Error(exitFailure);
         }
       }
       if (phase === 'Setup') {
@@ -200,7 +202,8 @@ export async function startApp(app: AppConfig, opts: Options): Promise<RunningAp
       const redact = opts.vars.setupRedactor(inheritedEnv);
       const redacted = [stdout, stderr].filter(Boolean).map(redact).join('\n');
       const tail = redacted.trim().split('\n').slice(-20).join('\n').slice(-4_000);
-      const message = redact(`${phase} command \`${shell}\` failed: ${String(cause)}`);
+      const detail = exitFailure ? `Error: ${exitFailure}` : redact(String(cause));
+      const message = `${phase} command \`${redact(shell)}\` failed: ${detail}`;
       let artifact = '';
       if (phase === 'Setup' && opts.saveSetupFailure && redacted) {
         try {

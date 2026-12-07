@@ -275,7 +275,10 @@ async function reviewTarget(
   if (!/^[^/]+\/[^/]+$/.test(repo)) throw new ConfigError('Expected a GitHub repository in [HOST/]OWNER/REPO format.');
   if (remoteRepo && remoteRepo.toLowerCase() !== repo.toLowerCase())
     throw new ConfigError(`GitHub repository ${repo} differs from origin ${remoteRepo}. Use a checkout of ${repo}.`);
-  if (originHost && originHost.toLowerCase() !== host.toLowerCase())
+  // A configured canonical host can differ from the SSH transport alias. The
+  // API response and fetched head are still checked before running PR code.
+  const sshTransport = Boolean(ssh || url?.protocol === 'ssh:');
+  if (originHost && !sshTransport && originHost.toLowerCase() !== host.toLowerCase())
     throw new ConfigError(`GitHub host ${host} differs from origin ${originHost}. Use a checkout on ${host}.`);
   return { repo, host };
 }
