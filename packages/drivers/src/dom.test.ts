@@ -240,8 +240,18 @@ describe('DOM driver', () => {
           <span role="unknown slider" aria-valuenow="43" aria-valuetext="Private slider value"></span>
         </span>
         <button aria-labelledby="hidden-slider">Read slider</button>
+        <span id="uppercase-slider" hidden>
+          <span role="SLIDER" aria-valuetext="Private uppercase slider value"></span>
+        </span>
+        <button aria-labelledby="uppercase-slider">Read uppercase slider</button>
         <span id="hidden-meter" hidden><meter value="0.5"></meter></span>
         <button aria-labelledby="hidden-meter">Read meter</button>
+        <span id="text-meter" hidden><meter aria-valuetext="Private meter value"></meter></span>
+        <button aria-labelledby="text-meter">Read meter text</button>
+        <span id="hidden-button" hidden>
+          <span role="button slider" aria-valuenow="43">Public button label</span>
+        </span>
+        <button aria-labelledby="hidden-button">Read button label</button>
         <button aria-label="Independent label">Another button</button>
       `);
       const driver = new FixtureDriver({ url: '', viewport: { width: 800, height: 600 } });
@@ -249,9 +259,10 @@ describe('DOM driver', () => {
 
       const snapshot = await driver.accessibilitySnapshot();
 
-      expect(snapshot.filter(({ role, name }) => role === 'button' && name === '[redacted]')).toHaveLength(2);
+      expect(snapshot.filter(({ role, name }) => role === 'button' && name === '[redacted]')).toHaveLength(4);
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: 'Public button label' }));
       expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: 'Independent label' }));
-      expect(JSON.stringify(snapshot)).not.toContain('Private slider value');
+      expect(JSON.stringify(snapshot)).not.toContain('Private');
       expect(snapshot.some(({ name }) => name === '0.5')).toBe(false);
     } finally {
       await snapshotPage.close();

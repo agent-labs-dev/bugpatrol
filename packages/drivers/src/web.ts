@@ -240,38 +240,46 @@ export class WebDriver implements Driver {
     try {
       // Hidden fields can contribute to a referenced label without appearing as editable in the AX tree.
       // Count the fields under each ancestor ID without copying form values out of the page.
-      const [{ nodes }, editableLabelCounts] = await Promise.all([
+      const countLabelFields = (elements: Element[], ariaRanges: boolean) => {
+        const counts = new Map<string, number>();
+        for (const element of elements) {
+          if (element instanceof HTMLInputElement && ['button', 'submit', 'reset', 'image'].includes(element.type))
+            continue;
+          const nativeValue =
+            element instanceof HTMLSelectElement
+              ? element.selectedOptions.length > 0
+              : element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
+                ? Boolean(element.value)
+                : (element instanceof HTMLMeterElement && element.hasAttribute('value')) ||
+                  (element instanceof HTMLElement && element.isContentEditable && Boolean(element.textContent));
+          // Count a field found by both locators only once.
+          if (ariaRanges ? nativeValue : !nativeValue) continue;
+          for (let ancestor: Element | null = element; ancestor; ancestor = ancestor.parentElement) {
+            if (ancestor.id) counts.set(ancestor.id, (counts.get(ancestor.id) ?? 0) + 1);
+          }
+        }
+        return [...counts];
+      };
+      const includeHidden = { includeHidden: true };
+      const ranges = page
+        .getByRole('slider', includeHidden)
+        .or(page.getByRole('spinbutton', includeHidden))
+        .or(page.getByRole('scrollbar', includeHidden))
+        .or(page.getByRole('progressbar', includeHidden))
+        .or(page.getByRole('meter', includeHidden));
+      const rangeValues = page.locator(
+        '[aria-valuetext]:not([aria-valuetext=""]), [aria-valuenow]:not([aria-valuenow=""])',
+      );
+      const [{ nodes }, editableLabelCounts, rangeLabelCounts] = await Promise.all([
         cdp.send('Accessibility.getFullAXTree'),
         page
           .locator('input, textarea, select, meter[value], [contenteditable], [aria-valuetext], [aria-valuenow]')
-          .evaluateAll((elements) => {
-            const counts = new Map<string, number>();
-            // These ARIA range roles can supply a value to a referenced name in Chromium.
-            const rangeRoles = new Set(['slider', 'spinbutton', 'scrollbar', 'progressbar', 'meter']);
-            for (const element of elements) {
-              if (element instanceof HTMLInputElement && ['button', 'submit', 'reset', 'image'].includes(element.type))
-                continue;
-              const roles = element.getAttribute('role')?.trim().split(/\s+/);
-              const hasRangeValue =
-                (element instanceof HTMLMeterElement && element.hasAttribute('value')) ||
-                (roles?.some((role) => rangeRoles.has(role)) &&
-                  (element.getAttribute('aria-valuetext') || element.getAttribute('aria-valuenow')));
-              const hasValue =
-                element instanceof HTMLSelectElement
-                  ? element.selectedOptions.length > 0
-                  : element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
-                    ? Boolean(element.value)
-                    : element instanceof HTMLElement && element.isContentEditable && Boolean(element.textContent);
-              if (!hasValue && !hasRangeValue) continue;
-              for (let ancestor: Element | null = element; ancestor; ancestor = ancestor.parentElement) {
-                if (ancestor.id) counts.set(ancestor.id, (counts.get(ancestor.id) ?? 0) + 1);
-              }
-            }
-            return [...counts];
-          }),
+          .evaluateAll(countLabelFields, false),
+        ranges.and(rangeValues).evaluateAll(countLabelFields, true),
       ]);
       if (this.offOrigin(page.url())) throw new Error('The page left the app during the accessibility snapshot');
       const labelCounts = new Map(editableLabelCounts);
+      for (const [id, count] of rangeLabelCounts) labelCounts.set(id, (labelCounts.get(id) ?? 0) + count);
       const parents = new Map(nodes.map(({ nodeId, parentId }) => [nodeId, parentId]));
       const nodesByDomId = new Map(nodes.map((node) => [node.backendDOMNodeId, node]));
       const listboxes = new Set(nodes.filter(({ role }) => role?.value === 'listbox').map(({ nodeId }) => nodeId));
