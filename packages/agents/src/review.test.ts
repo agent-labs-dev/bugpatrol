@@ -746,6 +746,85 @@ describe('pull request review', { timeout: 30_000 }, () => {
     }
   });
 
+  it('saves complete redacted setup failure output after removing the review worktree', async () => {
+    const f = await fixture();
+    try {
+      const config = parseConfig({
+        version: 1,
+        app: {
+          source: 'source',
+          connect: { url: 'fake://home' },
+          setup: [
+            {
+              run: "printf 'credential=synthetic-credential\\nOriginal setup failure\\n' >&2; seq 30; exit 1",
+              capture: { CREDENTIAL: 'credential=([^\\n]+)' },
+            },
+          ],
+        },
+      });
+      await expect(reviewPullRequest(f.root, config, 7, { gh: fakeGh().gh, dryRun: true })).rejects.toThrow(
+        /Full setup output: (.+\.log)/,
+      );
+      const record = await f.workspace.readReview(7);
+      const file = /Full setup output: (.+\.log)/.exec(record?.error ?? '')?.[1];
+      expect(file).toBeDefined();
+      expect(file!.startsWith(paths.reviewDir(f.root, 7))).toBe(true);
+      const output = await readFile(file!, 'utf8');
+      expect(output).toContain('Original setup failure');
+      expect(output).toContain('30');
+      expect(output).toContain('{{CREDENTIAL}}');
+      expect(output).not.toContain('synthetic-credential');
+      expect(record?.error).not.toContain('synthetic-credential');
+      expect((await git(f.source, 'worktree', 'list')).split('\n')).toHaveLength(1);
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { origin: 'https://github.com/o/r.git', repo: undefined, host: 'github.com' },
+    { origin: 'git@git.example.com:o/r.git', repo: undefined, host: 'git.example.com' },
+    { origin: undefined, repo: 'git.example.com/o/r', host: 'git.example.com' },
+  ])('reviews with REST using $origin or the configured repo $repo', async ({ origin, repo, host }) => {
+    const f = await fixture({ enabled: false, ...(repo && { repo }) });
+    try {
+      if (origin) {
+        await git(f.source, 'config', `url.${join(f.root, 'origin.git')}.insteadOf`, origin);
+        await git(f.source, 'remote', 'set-url', 'origin', origin);
+      }
+      const pr = {
+        title: 'Change settings',
+        body: null,
+        html_url: `https://${host}/o/r/pull/7`,
+        base: { ref: 'main', repo: { id: 1, full_name: 'o/r' } },
+        head: { sha: f.head, repo: { id: 1 } as { id: number } | null },
+      };
+      const gh: Gh = async (args) => {
+        if (args[0] === '--version') return '';
+        if (args[0] !== 'api') throw new Error('GraphQL: API rate limit already exceeded');
+        expect(args).toEqual(['api', 'repos/o/r/pulls/7', '--hostname', host]);
+        return JSON.stringify(pr);
+      };
+      const agents = scripted('introduced', 0);
+      const run = () =>
+        reviewPullRequest(f.root, f.config, 7, {
+          gh,
+          createRuntime: agents.createRuntime,
+          createDriver: screens,
+          dryRun: true,
+        });
+      expect(await run()).toMatchObject({ status: 'finished', head: f.head, pr: { url: pr.html_url } });
+      pr.head.sha = f.base;
+      await expect(run()).rejects.toThrow('changed before its head finished fetching');
+      pr.head.repo = null;
+      await expect(run()).rejects.toThrow('comes from a fork');
+      pr.head.repo = { id: 2 };
+      await expect(run()).rejects.toThrow('comes from a fork');
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+
   it('stops a second review of a pull request while one runs, and tears the first one down', async () => {
     const f = await fixture({ enabled: false });
     try {
