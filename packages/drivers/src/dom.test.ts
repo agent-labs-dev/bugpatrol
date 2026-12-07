@@ -62,6 +62,39 @@ describe('DOM driver', () => {
     expect(long?.name.endsWith('Heard: done')).toBe(true);
   });
 
+  it('reads computed accessible names and plain text without exposing hidden text', async () => {
+    const snapshotPage = await context.newPage();
+    try {
+      const name = `${'Message from Nebula: '.repeat(14)}the whole accessible name`;
+      await snapshotPage.setContent(`
+        <div aria-label="Generic container">Heard: a plain response</div>
+        <span hidden id="name">${name}</span>
+        <button aria-labelledby="name">Open</button>
+        <div aria-hidden="true">Hidden evidence</div>
+        <input type="password" aria-label="Password" value="sensitive-password">
+        <input type="password" role="button" aria-label="Alternate password" value="another-password">
+      `);
+      const driver = new FixtureDriver({ url: '', viewport: { width: 800, height: 600 } });
+      driver.bind(browser, context, snapshotPage);
+
+      const snapshot = await driver.accessibilitySnapshot();
+
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name }));
+      const container = snapshot.find((node) => node.name === 'Generic container');
+      expect(container?.role).toBe('generic');
+      expect(snapshot).toContainEqual(
+        expect.objectContaining({ parentId: container?.id, role: 'StaticText', name: 'Heard: a plain response' }),
+      );
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'textbox', name: 'Password' }));
+      const serialized = JSON.stringify(snapshot);
+      expect(serialized).not.toContain('Hidden evidence');
+      expect(serialized).not.toContain('sensitive-password');
+      expect(serialized).not.toContain('another-password');
+    } finally {
+      await snapshotPage.close();
+    }
+  });
+
   it('resolves locators in priority order and marks point fallback degraded', async () => {
     const byId = await resolveTarget(page, { testId: 'save', role: 'button', name: 'Other' });
     expect(await byId.locator?.getAttribute('data-testid')).toBe('save');

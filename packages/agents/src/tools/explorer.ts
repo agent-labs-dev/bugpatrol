@@ -888,6 +888,7 @@ export function explorerTools(
 ): Tool[] {
   const api = session.driver instanceof ApiDriver ? session.driver : undefined;
   const browser = session.driver?.platform === 'web' || session.driver?.platform === 'electron';
+  const accessibilitySnapshot = session.driver?.accessibilitySnapshot?.bind(session.driver);
   const cli = session.driver?.platform === 'cli';
   const tools: Tool[] = [
     ...(session.driver?.platform === 'desktop'
@@ -1119,6 +1120,20 @@ export function explorerTools(
           inputSchema: schema({}),
           run: () => observe(session, 'look'),
         },
+    ...(accessibilitySnapshot
+      ? [
+          {
+            name: 'accessibility_snapshot',
+            description:
+              'Read the active document’s computed accessibility tree, including full accessible names and static text. Node IDs identify parents within this snapshot. Use look for interactive refs.',
+            inputSchema: schema({}),
+            async run() {
+              const nodes = session.vars.redact(await accessibilitySnapshot());
+              return text(JSON.stringify(nodes));
+            },
+          },
+        ]
+      : []),
     ...(api
       ? [
           {

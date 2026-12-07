@@ -52,6 +52,33 @@ async function explore(app: Record<string, unknown> = {}) {
   return { system: systems[0]!, logs, outcome };
 }
 
+describe('the accessibility snapshot tool', () => {
+  it('offers the capability only when the driver supports it and redacts names before serializing', async () => {
+    const vars = new Vars();
+    vars.set('FIXTURE_TOKEN', 'token "with quotes"');
+    const driver = new FakeDriver({ home: { elements: [] } });
+    const session = new AgentSession(
+      root,
+      parseConfig({ version: 1, app: { connect: { url: 'fake://home' } } }),
+      vars,
+      'test-session',
+      'explorer',
+      driver,
+    );
+    expect(explorerTools(session).some((tool) => tool.name === 'accessibility_snapshot')).toBe(false);
+
+    Object.assign(driver, {
+      async accessibilitySnapshot() {
+        return [{ id: '1', role: 'StaticText', name: 'Hello token "with quotes"' }];
+      },
+    });
+    const tool = explorerTools(session).find((candidate) => candidate.name === 'accessibility_snapshot');
+    expect(await tool?.run({})).toMatchObject({
+      content: [{ type: 'text', text: '[{"id":"1","role":"StaticText","name":"Hello {{FIXTURE_TOKEN}}"}]' }],
+    });
+  });
+});
+
 describe('a session that could not test the app', () => {
   /** Runs the explorer once, finishing with `input`, and returns the outcome. */
   async function finish(input: Record<string, unknown>) {

@@ -6,7 +6,7 @@ import { type Browser, type BrowserContext, type CDPSession, chromium, errors, t
 import { observeDom, observeVisibleText, resolveTarget, stepFor } from './dom.js';
 import { guardBrowser, type ReadOnlyOptions } from './readonly.js';
 import { sampleFile } from './samples.js';
-import type { ActResult, Driver, DriverAction, Observation, UiElement } from './types.js';
+import type { AccessibilityNode, ActResult, Driver, DriverAction, Observation, UiElement } from './types.js';
 import { encodeFrames, type Frame, hasFfmpeg } from './video.js';
 
 /**
@@ -231,6 +231,31 @@ export class WebDriver implements Driver {
 
   private redact(value: string): string {
     return (this.options.redact ?? ((text: string) => text))(value);
+  }
+
+  async accessibilitySnapshot(): Promise<AccessibilityNode[]> {
+    const page = this.activePage();
+    await this.stayInApp(page);
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      // Playwright ARIA snapshots include raw password input values.
+      // Chromium's native accessibility tree masks them before projection.
+      const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+      if (this.offOrigin(page.url())) throw new Error('The page left the app during the accessibility snapshot');
+      return nodes.flatMap(({ nodeId, parentId, ignored, role, name }) => {
+        if (role?.value === 'InlineTextBox') return [];
+        return [
+          {
+            id: nodeId,
+            parentId,
+            role: String(role?.value ?? 'none'),
+            name: !ignored && name?.value ? this.redact(String(name.value)) : undefined,
+          },
+        ];
+      });
+    } finally {
+      await cdp.detach().catch(() => {});
+    }
   }
 
   async observe(): Promise<Observation> {
