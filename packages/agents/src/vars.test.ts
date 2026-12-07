@@ -2,6 +2,16 @@ import { describe, expect, it } from 'vitest';
 import { Vars } from './vars.js';
 
 describe('Vars', () => {
+  it('keeps inherited shell nesting metadata public without exempting arbitrary or configured secrets', () => {
+    expect(new Vars().setupRedactor({ SHLVL: '1', CHILD_SECRET: 'x' })('port 3011 x')).toBe(
+      'port 3011 {{CHILD_SECRET}}',
+    );
+    expect(new Vars().setupRedactor({ SHLVL: '01' })('secret 01')).toBe('secret {{SHLVL}}');
+    expect(new Vars().setupRedactor({ SHLVL: '1', CHILD_SECRET: '1' })('step 1')).toBe('step {{CHILD_SECRET}}');
+    const configured = new Vars(['SHLVL'], { SHLVL: '1' });
+    expect(configured.setupRedactor({ SHLVL: '1' })('secret 1')).toBe('secret {{SHLVL}}');
+  });
+
   it('resolves captures and allowlisted environment values', () => {
     const vars = new Vars(['TOKEN'], { TOKEN: 'top-secret' });
     vars.set('CDP_PORT', '9624');

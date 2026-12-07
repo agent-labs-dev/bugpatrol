@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { type Platform, type PrReview, parseConfig, paths, type ReviewVerdict, type Routine } from '@bugpatrol/core';
 import { createDriver, type UiElement } from '@bugpatrol/drivers';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Gh } from './github.js';
 import { numberDiff, REVIEW_MARKER, renderReview, SUPERSEDED_MARKER } from './review-comment.js';
 import { reviewPullRequest } from './roles/review.js';
@@ -745,6 +745,133 @@ describe('pull request review', { timeout: 30_000 }, () => {
       await rm(f.root, { recursive: true, force: true });
     }
   });
+
+  it('saves complete redacted setup failure output after removing the review worktree', async () => {
+    const f = await fixture();
+    vi.stubEnv('SYNTHETIC_INHERITED_SECRET', 'synthetic-credential-inherited');
+    vi.stubEnv('SYNTHETIC_DECLARED_SECRET', 'split-test-value');
+    for (const [name, value] of Object.entries(process.env)) {
+      if (value === '1') vi.stubEnv(name, undefined);
+    }
+    vi.stubEnv('SHLVL', '1');
+    try {
+      const config = parseConfig({
+        version: 1,
+        app: {
+          source: 'source',
+          connect: { url: 'fake://home' },
+          secrets: ['SYNTHETIC_DECLARED_SECRET'],
+          setup: [
+            {
+              run: "printf 'credential=synthetic-credential\\nOriginal setup failure\\n' >&2; printf '%s' 'split-test'; sleep 0.05; printf 'stderr\\n' >&2; sleep 0.05; printf '%s\\n' '-value'; printenv SYNTHETIC_INHERITED_SECRET; seq 30; printf 'last setup line\\n'; exit 1",
+              capture: { CREDENTIAL: 'credential=([^\\n]+)' },
+            },
+          ],
+        },
+      });
+      await expect(reviewPullRequest(f.root, config, 7, { gh: fakeGh().gh, dryRun: true })).rejects.toThrow(
+        /Full failed setup command output: (.+\.log)/,
+      );
+      const record = await f.workspace.readReview(7);
+      expect(record?.error).toContain('failed: Error: exit 1');
+      const file = /Full failed setup command output: (.+\.log)/.exec(record?.error ?? '')?.[1];
+      expect(file).toBeDefined();
+      expect(file!.startsWith(paths.reviewDir(f.root, 7))).toBe(true);
+      const output = await readFile(file!, 'utf8');
+      expect(output).toContain('Original setup failure');
+      expect(output).toMatch(/^1\n2\n3$/m);
+      expect(output).not.toContain('{{SHLVL}}');
+      expect(output).toContain('last setup line');
+      expect(output).toContain('{{CREDENTIAL}}');
+      expect(output).not.toContain('synthetic-credential');
+      expect(output).toContain('{{SYNTHETIC_DECLARED_SECRET}}');
+      expect(output).toContain('{{SYNTHETIC_INHERITED_SECRET}}');
+      expect(output).not.toContain('synthetic-credential-inherited');
+      expect(output).not.toContain('split-test');
+      expect(record?.error).not.toContain('synthetic-credential');
+      expect((await git(f.source, 'worktree', 'list')).split('\n')).toHaveLength(1);
+      await expect(reviewPullRequest(f.root, config, 7, { gh: fakeGh().gh, dryRun: true })).rejects.toThrow(
+        `Full failed setup command output: ${file}`,
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { origin: 'https://github.com/o/r.git', repo: undefined, host: 'github.com' },
+    { origin: 'git@git.example.com:o/r.git', repo: undefined, host: 'git.example.com' },
+    { origin: undefined, repo: 'git.example.com/o/r', host: 'git.example.com' },
+    { origin: 'git@github-work:o/r.git', repo: 'github.com/o/r', host: 'github.com' },
+    { origin: 'git@github-work:o/r.git', repo: 'o/r', host: 'github.com' },
+    { origin: 'git@github-work:o/r.git', repo: 'github-work/o/r', host: 'github.com' },
+    { origin: 'ssh://%67it@github-work:2222/o/r.git', repo: 'github.com/o/r', host: 'github.com' },
+  ])('reviews with REST using $origin or the configured repo $repo', async ({ origin, repo, host }) => {
+    const f = await fixture({ enabled: false, ...(repo && { repo }) });
+    vi.stubEnv('GH_HOST', 'other.example.com');
+    try {
+      if (origin?.includes('@github-work')) {
+        const shim = join(f.root, 'ssh');
+        const sshArgs = origin.startsWith('ssh://') ? '-G -l git -p 2222 -- github-work' : '-G -l git -- github-work';
+        await writeFile(shim, `#!/bin/sh\n[ "$*" = "${sshArgs}" ] && echo hostname github.com\n`, {
+          mode: 0o700,
+        });
+        vi.stubEnv('PATH', `${f.root}:${process.env.PATH}`);
+      }
+      if (origin) {
+        await git(f.source, 'config', `url.${join(f.root, 'origin.git')}.insteadOf`, origin);
+        await git(f.source, 'remote', 'set-url', 'origin', origin);
+      }
+      const pr = {
+        title: 'Change settings',
+        body: null,
+        html_url: `https://${host}/o/r/pull/7`,
+        base: { ref: 'main', repo: { id: 1, full_name: 'o/r' } },
+        head: { sha: f.head, repo: { id: 1 } as { id: number } | null },
+      };
+      const gh: Gh = async (args) => {
+        if (args[0] === '--version') return '';
+        if (args[0] !== 'api') throw new Error('GraphQL: API rate limit already exceeded');
+        expect(args).toEqual(['api', 'repos/o/r/pulls/7', '--hostname', host]);
+        return JSON.stringify(pr);
+      };
+      const agents = scripted('introduced', 0);
+      const run = () =>
+        reviewPullRequest(f.root, f.config, 7, {
+          gh,
+          createRuntime: agents.createRuntime,
+          createDriver: screens,
+          dryRun: true,
+        });
+      expect(await run()).toMatchObject({ status: 'finished', head: f.head, pr: { url: pr.html_url } });
+      pr.head.sha = f.base;
+      await expect(run()).rejects.toThrow('changed before its head finished fetching');
+      pr.head.repo = null;
+      await expect(run()).rejects.toThrow('comes from a fork');
+      pr.head.repo = { id: 2 };
+      await expect(run()).rejects.toThrow('comes from a fork');
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['https://ghe.example/o/r.git', 'git@ghe.example:o/r.git'])(
+    'rejects REST review metadata for unrelated origin %s',
+    async (origin) => {
+      const f = await fixture({ enabled: false, repo: 'github.com/o/r' });
+      try {
+        await git(f.source, 'remote', 'set-url', 'origin', origin);
+        await git(f.source, 'remote', 'set-url', '--add', 'origin', 'https://github.com/o/r.git');
+        await expect(reviewPullRequest(f.root, f.config, 7, { gh: fakeGh().gh, dryRun: true })).rejects.toThrow(
+          'GitHub host github.com differs from origin ghe.example',
+        );
+      } finally {
+        await rm(f.root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('stops a second review of a pull request while one runs, and tears the first one down', async () => {
     const f = await fixture({ enabled: false });

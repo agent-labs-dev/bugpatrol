@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { appendFile, lstat, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
+import { unescape as decodeUrlComponent } from 'node:querystring';
 import { promisify } from 'node:util';
 import {
   type BugpatrolConfig,
@@ -230,26 +231,124 @@ const blocking = (ctx: Pick<ReviewContext, 'config'>) => ctx.config.agents.revie
 /** Holds the fetched pull request commit for the time of one review. */
 const headRefOf = (number: number, run: string) => `refs/bugpatrol/pr-${number}-${run}`;
 
+type PullRequestView = {
+  title: string;
+  body: string | null;
+  url: string;
+  baseRefName: string;
+  isCrossRepository: boolean;
+  headSha?: string;
+  /** GitHub's closing links can refer to issues in another repository. */
+  closingIssuesReferences?: { url: string; repository: { name: string; owner: { login: string } } }[];
+};
+
+async function readPullRequestView(
+  gh: Gh,
+  repo: string,
+  source: string,
+  number: number,
+  claims: boolean,
+): Promise<PullRequestView> {
+  const fields = `title,body,url,baseRefName,isCrossRepository,headRefOid${claims ? ',closingIssuesReferences' : ''}`;
+  const { headRefOid, ...view } = JSON.parse(
+    await gh(['pr', 'view', String(number), '--repo', repo, '--json', fields], { cwd: source }),
+  ) as PullRequestView & { headRefOid: string };
+  return { ...view, headSha: headRefOid };
+}
+
+async function reviewTarget(
+  source: string,
+  configuredRepo?: string,
+): Promise<{ repo: string; host: string } | undefined> {
+  // Read the configured URL before git applies any transport rewrite (for example, HTTPS to SSH).
+  const origins = await git(source, 'config', '--get-all', 'remote.origin.url').catch(() => '');
+  const origin = origins.split('\n')[0]!;
+  const requestedRepo = (configuredRepo || process.env.GH_REPO)?.replace(/\/$/, '');
+  const ssh = /^(?:(?<user>[^@/]+)@)?([^:/]+):([^/].*)$/.exec(origin);
+  const url = URL.canParse(origin) ? new URL(origin) : undefined;
+  const remote = ssh ? [origin, ssh[2]!, ssh[3]!] : url?.hostname && [origin, url.hostname, url.pathname.slice(1)];
+  const remoteRepo = remote ? remote[2]!.replace(/\/$/, '').replace(/\.git$/, '') : undefined;
+  if (!requestedRepo && (!remoteRepo || !/^[^/]+\/[^/]+$/.test(remoteRepo))) return undefined;
+  const explicit = requestedRepo?.split('/');
+  const originHost = remote ? remote[1] : undefined;
+  const repo = explicit?.length === 3 ? explicit.slice(1).join('/') : (requestedRepo ?? remoteRepo!);
+  if (!/^[^/]+\/[^/]+$/.test(repo)) throw new ConfigError('Expected a GitHub repository in [HOST/]OWNER/REPO format.');
+  if (remoteRepo && remoteRepo.toLowerCase() !== repo.toLowerCase())
+    throw new ConfigError(`GitHub repository ${repo} differs from origin ${remoteRepo}. Use a checkout of ${repo}.`);
+
+  // Git keeps the SSH alias for transport. The API uses the effective hostname.
+  const sshUrl = url?.protocol === 'ssh:' ? url : undefined;
+  const sshUser = ssh?.groups?.user ?? (sshUrl && decodeUrlComponent(sshUrl.username));
+  const sshPort = sshUrl?.port;
+  const sshConfig =
+    originHost && (ssh || sshUrl) && /^[a-z0-9_][a-z0-9_.-]*$/i.test(originHost)
+      ? await exec(
+          'ssh',
+          ['-G', ...(sshUser ? ['-l', sshUser] : []), ...(sshPort ? ['-p', sshPort] : []), '--', originHost],
+          { cwd: source, timeout: 2_000 },
+        ).catch(() => undefined)
+      : undefined;
+  const effectiveHost = (/^hostname (\S+)$/m.exec(sshConfig?.stdout ?? '')?.[1] ?? originHost)?.toLowerCase();
+  const apiHost = effectiveHost === 'ssh.github.com' ? 'github.com' : effectiveHost;
+  const requestedHost = explicit?.length === 3 ? explicit[0]?.toLowerCase() : undefined;
+  if (originHost && requestedHost && originHost.toLowerCase() !== requestedHost && apiHost !== requestedHost)
+    throw new ConfigError(
+      `GitHub host ${requestedHost} differs from origin ${originHost}. Use a checkout on ${requestedHost}.`,
+    );
+  return { repo, host: apiHost || requestedHost || process.env.GH_HOST || 'github.com' };
+}
+
+async function readDryRunPullRequest(
+  gh: Gh,
+  target: { repo: string; host: string },
+  source: string,
+  number: number,
+): Promise<{ repo: string; view: PullRequestView }> {
+  const { repo, host } = target;
+  try {
+    const pr = JSON.parse(
+      await gh(['api', `repos/${repo}/pulls/${number}`, '--hostname', host], {
+        cwd: source,
+        signal: AbortSignal.timeout(15_000),
+      }),
+    ) as {
+      title: string;
+      body: string | null;
+      html_url: string;
+      base: { ref: string; repo: { id: number; full_name: string } };
+      head: { sha: string; repo: { id: number } | null };
+    };
+    const responseHost = new URL(pr.html_url).hostname;
+    if (
+      pr.base.repo.full_name.toLowerCase() !== repo.toLowerCase() ||
+      responseHost.toLowerCase() !== host.toLowerCase()
+    )
+      throw new ConfigError(`GitHub returned ${responseHost}/${pr.base.repo.full_name} instead of ${host}/${repo}.`);
+    return {
+      repo,
+      view: {
+        title: pr.title,
+        body: pr.body,
+        url: pr.html_url,
+        baseRefName: pr.base.ref,
+        isCrossRepository: pr.head.repo?.id !== pr.base.repo.id,
+        headSha: pr.head.sha,
+      },
+    };
+  } catch (error) {
+    const detail = ((error as { stderr?: string }).stderr || String(error)).trim();
+    throw new ConfigError(`Review stopped: gh cannot read PR #${number} in ${repo}: ${detail}`);
+  }
+}
+
 async function loadPullRequest(
   gh: Gh,
   repo: string,
   source: string,
   number: number,
+  view: PullRequestView,
   opts: { allowFork: boolean; claims: boolean; headRef: string },
 ): Promise<PullRequest> {
-  const fields = `number,title,body,url,baseRefName,isCrossRepository${opts.claims ? ',closingIssuesReferences' : ''}`;
-  const view = JSON.parse(
-    await gh(['pr', 'view', String(number), '--repo', repo, '--json', fields], { cwd: source }),
-  ) as {
-    number: number;
-    title: string;
-    body: string;
-    url: string;
-    baseRefName: string;
-    isCrossRepository: boolean;
-    /** An issue's repository can differ from the pull request's. */
-    closingIssuesReferences?: { url: string; repository: { name: string; owner: { login: string } } }[];
-  };
   if (view.isCrossRepository && !opts.allowFork)
     throw new ConfigError(
       `PR #${number} comes from a fork. A review runs its code on this machine, with the secrets of the app. ` +
@@ -266,6 +365,8 @@ async function loadPullRequest(
     `+refs/heads/${view.baseRefName}:${baseRef}`,
   );
   const head = await git(source, 'rev-parse', headRef);
+  if (view.headSha && view.headSha !== head)
+    throw new ConfigError(`PR #${number} changed before its head finished fetching. Run the review again.`);
   const base = await git(source, 'merge-base', head, baseRef);
   const files = (await git(source, 'diff', '--name-only', base, head)).split('\n').filter(Boolean);
   const diff = numberDiff(await git(source, 'diff', '--no-color', base, head, '--', ...DIFF_PATHS));
@@ -365,7 +466,26 @@ async function withBuild<T>(
     let driver: Driver | undefined;
     try {
       const vars = new Vars(config.app.secrets);
-      app = await startApp(config.app, { root, vars, emit: ctx.log, source: worktree, profile: config.profile });
+      app = await startApp(config.app, {
+        root,
+        vars,
+        emit: ctx.log,
+        source: worktree,
+        profile: config.profile,
+        async saveSetupFailure(output) {
+          const dir = paths.reviewDir(root, ctx.pr.number, config.profile);
+          await mkdir(dir, { recursive: true });
+          const file = join(dir, `setup-${name}.log`);
+          const temporary = `${file}.${randomBytes(8).toString('hex')}`;
+          try {
+            await writeFile(temporary, output, { flag: 'wx', mode: 0o600 });
+            await rename(temporary, file);
+          } finally {
+            await rm(temporary, { force: true });
+          }
+          return file;
+        },
+      });
       const connect = async () => {
         await driver?.close();
         driver = undefined;
@@ -1300,8 +1420,14 @@ export async function reviewPullRequest(
     );
   const gh = opts.gh ?? defaultGh;
   const source = resolve(root, config.app.source);
-  const ready = await ghReady(gh, config, source);
-  if (!ready.ok) throw new ConfigError(ready.reason.replace('GitHub publish skipped', 'Review stopped'));
+  const claims = claimCheck({ config, opts });
+  // Closing issue references for claim checks are only exposed by GitHub GraphQL.
+  const target = await reviewTarget(source, config.agents.github.repo);
+  const metadata =
+    opts.dryRun && !claims && target ? await readDryRunPullRequest(gh, target, source, number) : undefined;
+  const ready = metadata ?? (await ghReady(gh, config, source));
+  if ('ok' in ready && !ready.ok)
+    throw new ConfigError(ready.reason.replace('GitHub publish skipped', 'Review stopped'));
   const workspace = new Workspace(root, config.profile);
   const patrol = activePatrolPid((await workspace.readAgents()).patrol);
   if (patrol)
@@ -1314,9 +1440,19 @@ export async function reviewPullRequest(
   const run = randomBytes(4).toString('hex');
   const headRef = headRefOf(number, run);
   try {
-    const pr = await loadPullRequest(gh, repo, source, number, {
+    const view = metadata?.view ?? (await readPullRequestView(gh, repo, source, number, claims));
+    if (!metadata && target) {
+      const url = new URL(view.url);
+      const viewRepo = url.pathname.split('/').slice(1, 3).join('/');
+      if (
+        url.hostname.toLowerCase() !== target.host.toLowerCase() ||
+        viewRepo.toLowerCase() !== target.repo.toLowerCase()
+      )
+        throw new ConfigError(`GitHub returned ${url.hostname}/${viewRepo} instead of ${target.host}/${target.repo}.`);
+    }
+    const pr = await loadPullRequest(gh, repo, source, number, view, {
       allowFork: Boolean(opts.allowFork),
-      claims: claimCheck({ config, opts }),
+      claims,
       headRef,
     });
     const budget = new ClaimBudget(config.agents.review);
