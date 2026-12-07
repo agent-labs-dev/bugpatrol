@@ -279,7 +279,10 @@ export class WebDriver implements Driver {
         page.locator('[contenteditable] [id]').evaluateAll((elements) => {
           const ids = new Set<string>();
           for (const element of elements) {
-            if (!(element instanceof HTMLElement) || !element.isContentEditable || !element.textContent) continue;
+            // SVG and other non-HTML descendants inherit the nearest HTML ancestor's editing state.
+            let htmlAncestor: Element | null = element;
+            while (htmlAncestor && !(htmlAncestor instanceof HTMLElement)) htmlAncestor = htmlAncestor.parentElement;
+            if (!htmlAncestor?.isContentEditable || !element.textContent) continue;
             const root = element.getRootNode();
             if ((root instanceof Document || root instanceof ShadowRoot) && root.getElementById(element.id) === element)
               ids.add(element.id);
@@ -355,6 +358,14 @@ export class WebDriver implements Driver {
                   if (targetSource?.type !== 'attribute' || targetSource.value?.value !== text) return true;
                 } else if (text && idref && editorIds.has(idref)) {
                   // Hidden nodes can omit the AX source. Matching DOM labels do not prove where the name came from.
+                  return true;
+                } else if (
+                  text &&
+                  !idref &&
+                  source?.attribute === 'aria-labelledby' &&
+                  (!target || target.ignored || nameSource(target.name)?.value?.value !== text)
+                ) {
+                  // Element references set through the DOM can have no ID. Require AX evidence for that name.
                   return true;
                 }
                 const fields = target && hasEditable.get(target.nodeId);

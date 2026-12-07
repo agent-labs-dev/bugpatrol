@@ -227,6 +227,11 @@ describe('DOM driver', () => {
           <h2 id="duplicate" aria-label="Public first label">Private first text</h2>
           <h2 id="duplicate">Private second text</h2>
           <h2 id="island" contenteditable="false">Public noneditable heading</h2>
+          <svg><text id="editable-svg-text">Private editable SVG text</text></svg>
+          <h2 data-testid="idless-hidden-label">Private IDL heading text</h2>
+          <div contenteditable="false">
+            <svg><text id="noneditable-svg-text">Public noneditable SVG text</text></svg>
+          </div>
         </div>
         <button aria-labelledby="hidden-heading">Read hidden heading</button>
         <button aria-labelledby="hidden-authored">Read labeled hidden heading</button>
@@ -235,7 +240,18 @@ describe('DOM driver', () => {
         <button aria-labelledby="hidden-mixed">Read mixed label</button>
         <button aria-labelledby="duplicate">Read first label</button>
         <button aria-labelledby="island">Read noneditable heading</button>
+        <button aria-labelledby="editable-svg-text">Read editable SVG text</button>
+        <button aria-labelledby="noneditable-svg-text">Read noneditable SVG text</button>
+        <h2 data-testid="idless-visible-label" aria-label="Public IDL label">Visible heading</h2>
+        <button data-testid="idless-hidden-button">Read IDL heading</button>
+        <button data-testid="idless-visible-button">Read public IDL heading</button>
       `);
+      await snapshotPage.evaluate(() => {
+        for (const variant of ['hidden', 'visible']) {
+          const button = document.querySelector(`[data-testid="idless-${variant}-button"]`)!;
+          button.ariaLabelledByElements = [document.querySelector(`[data-testid="idless-${variant}-label"]`)!];
+        }
+      });
       const driver = new FixtureDriver({ url: '', viewport: { width: 800, height: 600 } });
       driver.bind(browser, context, snapshotPage);
 
@@ -248,8 +264,12 @@ describe('DOM driver', () => {
       expect(snapshot).not.toContainEqual(expect.objectContaining({ role: 'button', name: 'Public child label' }));
       expect(snapshot).not.toContainEqual(expect.objectContaining({ role: 'button', name: 'Public first label' }));
       expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: 'Public noneditable heading' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: 'Public noneditable SVG text' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'button', name: 'Public IDL label' }));
+      expect(JSON.stringify(snapshot)).not.toContain('Private IDL heading text');
+      expect(JSON.stringify(snapshot)).not.toContain('Private editable SVG text');
       expect(JSON.stringify(snapshot)).not.toContain('Private unrelated text');
-      expect(snapshot.filter(({ role, name }) => role === 'button' && name === '[redacted]')).toHaveLength(8);
+      expect(snapshot.filter(({ role, name }) => role === 'button' && name === '[redacted]')).toHaveLength(10);
       expect(JSON.stringify(snapshot)).not.toContain('Private');
     } finally {
       await snapshotPage.close();
