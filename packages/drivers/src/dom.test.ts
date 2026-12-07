@@ -120,6 +120,41 @@ describe('DOM driver', () => {
     }
   });
 
+  it('keeps selection labels but withholds derived selection and date/time input values', async () => {
+    const snapshotPage = await context.newPage();
+    try {
+      await snapshotPage.setContent(`
+        <span id="selection">Pick <select><option selected>Selected option</option><option>Other option</option></select></span>
+        <button aria-labelledby="selection">Open selection</button>
+        <span hidden id="hidden-selection"><select><option value="" selected>Hidden selected value</option></select></span>
+        <button aria-labelledby="hidden-selection">Open hidden selection</button>
+        <input type="date" aria-label="Departure day" value="2026-12-07">
+        <input type="time" aria-label="Departure time" value="13:47">
+        <input type="datetime-local" aria-label="Arrival" value="2027-01-12T16:58">
+        <p>Year 2026</p>
+      `);
+      const driver = new FixtureDriver({ url: '', viewport: { width: 800, height: 600 } });
+      driver.bind(browser, context, snapshotPage);
+
+      const snapshot = await driver.accessibilitySnapshot();
+
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'option', name: 'Selected option' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'option', name: 'Other option' }));
+      expect(snapshot.filter(({ role, name }) => role === 'button' && name === '[redacted]')).toHaveLength(2);
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'Date', name: 'Departure day' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'InputTime', name: 'Departure time' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'DateTime', name: 'Arrival' }));
+      expect(snapshot).toContainEqual(expect.objectContaining({ role: 'StaticText', name: 'Year 2026' }));
+      const textNames = snapshot.filter(({ role }) => role === 'StaticText').map(({ name }) => name);
+      for (const value of ['07', '12', '2026', '13', '47', '01', '2027', '16', '58']) {
+        expect(textNames).not.toContain(value);
+      }
+      expect(JSON.stringify(snapshot)).not.toContain('Hidden selected value');
+    } finally {
+      await snapshotPage.close();
+    }
+  });
+
   it('resolves locators in priority order and marks point fallback degraded', async () => {
     const byId = await resolveTarget(page, { testId: 'save', role: 'button', name: 'Other' });
     expect(await byId.locator?.getAttribute('data-testid')).toBe('save');

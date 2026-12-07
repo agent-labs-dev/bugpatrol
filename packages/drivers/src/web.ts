@@ -242,16 +242,18 @@ export class WebDriver implements Driver {
       // Record their ancestor IDs without copying form values out of the page.
       const [{ nodes }, editableLabelIds] = await Promise.all([
         cdp.send('Accessibility.getFullAXTree'),
-        page.locator('input, textarea, [contenteditable]').evaluateAll((elements) => {
+        page.locator('input, textarea, select, [contenteditable]').evaluateAll((elements) => {
           const ids = new Set<string>();
           for (const element of elements) {
             if (element instanceof HTMLInputElement && ['button', 'submit', 'reset', 'image'].includes(element.type))
               continue;
-            const value =
-              element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
-                ? element.value
-                : element instanceof HTMLElement && element.isContentEditable && element.textContent;
-            if (!value) continue;
+            const hasValue =
+              element instanceof HTMLSelectElement
+                ? element.selectedOptions.length > 0
+                : element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
+                  ? Boolean(element.value)
+                  : element instanceof HTMLElement && element.isContentEditable && Boolean(element.textContent);
+            if (!hasValue) continue;
             for (let ancestor: Element | null = element; ancestor; ancestor = ancestor.parentElement) {
               if (ancestor.id) ids.add(ancestor.id);
             }
@@ -266,7 +268,12 @@ export class WebDriver implements Driver {
       const hasEditable = new Map<string, Set<string>>();
       const editableFields = new Set<string>();
       for (const node of nodes) {
-        if (!node.value?.value || !node.properties?.some(({ name }) => name === 'editable')) continue;
+        const hasValue = node.value?.value !== undefined && node.value.value !== '';
+        const exposesFieldValue =
+          node.role?.value === 'combobox' ||
+          node.role?.value === 'listbox' ||
+          node.properties?.some(({ name }) => name === 'editable' || name === 'settable');
+        if (!hasValue || !exposesFieldValue) continue;
         editableFields.add(node.nodeId);
         for (let id: string | undefined = node.nodeId; id; id = parents.get(id)) {
           const editable = hasEditable.get(id) ?? new Set<string>();
