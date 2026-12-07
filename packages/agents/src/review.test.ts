@@ -804,6 +804,7 @@ describe('pull request review', { timeout: 30_000 }, () => {
     { origin: 'git@git.example.com:o/r.git', repo: undefined, host: 'git.example.com' },
     { origin: undefined, repo: 'git.example.com/o/r', host: 'git.example.com' },
     { origin: 'git@github-work:o/r.git', repo: 'github.com/o/r', host: 'github.com' },
+    { origin: 'git@github-work:o/r.git', repo: 'o/r', host: 'github.com' },
     { origin: 'ssh://git@github-work/o/r.git', repo: 'github.com/o/r', host: 'github.com' },
   ])('reviews with REST using $origin or the configured repo $repo', async ({ origin, repo, host }) => {
     const f = await fixture({ enabled: false, ...(repo && { repo }) });

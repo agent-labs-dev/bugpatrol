@@ -32,6 +32,31 @@ describe('startApp', () => {
     }
   });
 
+  it('saves diagnostics emitted when a background setup times out', async () => {
+    const app = appSchema.parse({
+      setup: [
+        {
+          run: "trap 'echo final-diagnostic; exit 0' TERM; echo starting; sleep 20",
+          background: true,
+          readyWhen: '^READY$',
+          timeoutMs: 300,
+        },
+      ],
+    });
+    const saved: string[] = [];
+    await expect(
+      startApp(app, {
+        root: process.cwd(),
+        vars: new Vars(),
+        saveSetupFailure: async (output) => {
+          saved.push(output);
+          return 'setup.log';
+        },
+      }),
+    ).rejects.toThrow('timed out waiting for ready output');
+    expect(saved).toEqual([expect.stringContaining('final-diagnostic')]);
+  });
+
   it('gives a deny-only app one blocked-request log for the run', async () => {
     const root = await mkdtemp(join(tmpdir(), 'bugpatrol-life-'));
     const emitted: string[] = [];

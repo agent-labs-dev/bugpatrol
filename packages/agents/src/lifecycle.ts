@@ -102,9 +102,6 @@ export async function startApp(app: AppConfig, opts: Options): Promise<RunningAp
     });
     // Prevent an unhandled rejection when a background command's readiness wait rejects on spawn error.
     void closed.catch(() => undefined);
-    // Attach a handler up front so an asynchronous spawn error during a
-    // background wait cannot surface as an unhandled rejection.
-    closed.catch(() => undefined);
     const timeout = setTimeout(() => killGroup(child), command.timeoutMs);
     let exitFailure: string | undefined;
     try {
@@ -161,7 +158,6 @@ export async function startApp(app: AppConfig, opts: Options): Promise<RunningAp
           });
         }
         children.push(child);
-        void closed.catch(() => undefined);
       } else {
         const { code, signal } = await closed;
         if (code !== 0) {
@@ -195,7 +191,24 @@ export async function startApp(app: AppConfig, opts: Options): Promise<RunningAp
           );
       }
     } catch (cause) {
-      if (!settled) {
+      if (command.background) {
+        clearTimeout(timeout);
+        if (!settled) killGroup(child);
+        const forceKill = setTimeout(() => killGroup(child, 'SIGKILL'), 5_000);
+        let drainDeadline: ReturnType<typeof setTimeout> | undefined;
+        try {
+          // A shutdown handler can print diagnostics after the readiness wait rejects.
+          await Promise.race([
+            closed.catch(() => undefined),
+            new Promise<void>((done) => {
+              drainDeadline = setTimeout(done, 6_000);
+            }),
+          ]);
+        } finally {
+          clearTimeout(forceKill);
+          clearTimeout(drainDeadline);
+        }
+      } else if (!settled) {
         killGroup(child);
       }
       // A child can print inherited credentials even if app.secrets does not list them.

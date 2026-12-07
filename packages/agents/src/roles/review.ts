@@ -269,25 +269,22 @@ async function reviewTarget(
   const remoteRepo = remote ? remote[2]!.replace(/\/$/, '').replace(/\.git$/, '') : undefined;
   if (!requestedRepo && (!remoteRepo || !/^[^/]+\/[^/]+$/.test(remoteRepo))) return undefined;
   const explicit = requestedRepo?.split('/');
-  const originHost = remote && (remote[1] === 'ssh.github.com' ? 'github.com' : remote[1]);
+  const originHost = remote ? remote[1] : undefined;
   const repo = explicit?.length === 3 ? explicit.slice(1).join('/') : (requestedRepo ?? remoteRepo!);
-  const host = (explicit?.length === 3 && explicit[0]) || originHost || process.env.GH_HOST || 'github.com';
   if (!/^[^/]+\/[^/]+$/.test(repo)) throw new ConfigError('Expected a GitHub repository in [HOST/]OWNER/REPO format.');
   if (remoteRepo && remoteRepo.toLowerCase() !== repo.toLowerCase())
     throw new ConfigError(`GitHub repository ${repo} differs from origin ${remoteRepo}. Use a checkout of ${repo}.`);
-  if (originHost && originHost.toLowerCase() !== host.toLowerCase()) {
-    // SSH's effective HostName can establish that the origin is a local alias.
-    const sshConfig =
-      (ssh || url?.protocol === 'ssh:') && /^[a-z0-9_][a-z0-9_.-]*$/i.test(originHost)
-        ? await exec('ssh', ['-G', '--', originHost], { cwd: source, timeout: 2_000 }).catch(() => undefined)
-        : undefined;
-    const effectiveHost = /^hostname (\S+)$/m.exec(sshConfig?.stdout ?? '')?.[1]?.toLowerCase();
-    if (
-      effectiveHost !== host.toLowerCase() &&
-      !(effectiveHost === 'ssh.github.com' && host.toLowerCase() === 'github.com')
-    )
-      throw new ConfigError(`GitHub host ${host} differs from origin ${originHost}. Use a checkout on ${host}.`);
-  }
+
+  // Git keeps the SSH alias for transport. The API uses the effective hostname.
+  const sshConfig =
+    originHost && (ssh || url?.protocol === 'ssh:') && /^[a-z0-9_][a-z0-9_.-]*$/i.test(originHost)
+      ? await exec('ssh', ['-G', '--', originHost], { cwd: source, timeout: 2_000 }).catch(() => undefined)
+      : undefined;
+  const effectiveHost = (/^hostname (\S+)$/m.exec(sshConfig?.stdout ?? '')?.[1] ?? originHost)?.toLowerCase();
+  const apiHost = effectiveHost === 'ssh.github.com' ? 'github.com' : effectiveHost;
+  const host = (explicit?.length === 3 && explicit[0]) || apiHost || process.env.GH_HOST || 'github.com';
+  if (originHost && originHost.toLowerCase() !== host.toLowerCase() && apiHost !== host.toLowerCase())
+    throw new ConfigError(`GitHub host ${host} differs from origin ${originHost}. Use a checkout on ${host}.`);
   return { repo, host };
 }
 
