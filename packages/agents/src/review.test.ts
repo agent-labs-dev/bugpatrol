@@ -805,14 +805,15 @@ describe('pull request review', { timeout: 30_000 }, () => {
     { origin: undefined, repo: 'git.example.com/o/r', host: 'git.example.com' },
     { origin: 'git@github-work:o/r.git', repo: 'github.com/o/r', host: 'github.com' },
     { origin: 'git@github-work:o/r.git', repo: 'o/r', host: 'github.com' },
-    { origin: 'ssh://git@github-work/o/r.git', repo: 'github.com/o/r', host: 'github.com' },
+    { origin: 'ssh://git@github-work:2222/o/r.git', repo: 'github.com/o/r', host: 'github.com' },
   ])('reviews with REST using $origin or the configured repo $repo', async ({ origin, repo, host }) => {
     const f = await fixture({ enabled: false, ...(repo && { repo }) });
     vi.stubEnv('GH_HOST', 'other.example.com');
     try {
       if (origin?.includes('@github-work')) {
         const shim = join(f.root, 'ssh');
-        await writeFile(shim, '#!/bin/sh\n[ "$*" = "-G -- github-work" ] && echo hostname github.com\n', {
+        const sshArgs = origin.startsWith('ssh://') ? '-G -l git -p 2222 -- github-work' : '-G -l git -- github-work';
+        await writeFile(shim, `#!/bin/sh\n[ "$*" = "${sshArgs}" ] && echo hostname github.com\n`, {
           mode: 0o700,
         });
         vi.stubEnv('PATH', `${f.root}:${process.env.PATH}`);

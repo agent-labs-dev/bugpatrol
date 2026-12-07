@@ -263,9 +263,9 @@ async function reviewTarget(
   const origins = await git(source, 'config', '--get-all', 'remote.origin.url').catch(() => '');
   const origin = origins.split('\n')[0]!;
   const requestedRepo = (configuredRepo || process.env.GH_REPO)?.replace(/\/$/, '');
-  const ssh = /^(?:[^@/]+@)?([^:/]+):([^/].*)$/.exec(origin);
+  const ssh = /^(?:(?<user>[^@/]+)@)?([^:/]+):([^/].*)$/.exec(origin);
   const url = URL.canParse(origin) ? new URL(origin) : undefined;
-  const remote = ssh ?? (url?.hostname && [origin, url.hostname, url.pathname.slice(1)]);
+  const remote = ssh ? [origin, ssh[2]!, ssh[3]!] : url?.hostname && [origin, url.hostname, url.pathname.slice(1)];
   const remoteRepo = remote ? remote[2]!.replace(/\/$/, '').replace(/\.git$/, '') : undefined;
   if (!requestedRepo && (!remoteRepo || !/^[^/]+\/[^/]+$/.test(remoteRepo))) return undefined;
   const explicit = requestedRepo?.split('/');
@@ -276,9 +276,16 @@ async function reviewTarget(
     throw new ConfigError(`GitHub repository ${repo} differs from origin ${remoteRepo}. Use a checkout of ${repo}.`);
 
   // Git keeps the SSH alias for transport. The API uses the effective hostname.
+  const sshUrl = url?.protocol === 'ssh:' ? url : undefined;
+  const sshUser = ssh?.groups?.user ?? sshUrl?.username;
+  const sshPort = sshUrl?.port;
   const sshConfig =
-    originHost && (ssh || url?.protocol === 'ssh:') && /^[a-z0-9_][a-z0-9_.-]*$/i.test(originHost)
-      ? await exec('ssh', ['-G', '--', originHost], { cwd: source, timeout: 2_000 }).catch(() => undefined)
+    originHost && (ssh || sshUrl) && /^[a-z0-9_][a-z0-9_.-]*$/i.test(originHost)
+      ? await exec(
+          'ssh',
+          ['-G', ...(sshUser ? ['-l', sshUser] : []), ...(sshPort ? ['-p', sshPort] : []), '--', originHost],
+          { cwd: source, timeout: 2_000 },
+        ).catch(() => undefined)
       : undefined;
   const effectiveHost = (/^hostname (\S+)$/m.exec(sshConfig?.stdout ?? '')?.[1] ?? originHost)?.toLowerCase();
   const apiHost = effectiveHost === 'ssh.github.com' ? 'github.com' : effectiveHost;
