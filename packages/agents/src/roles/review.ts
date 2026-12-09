@@ -264,32 +264,159 @@ function withHost(gh: Gh, host: string): Gh {
   };
 }
 
+type MarkdownContainer = { kind: 'quote' } | { kind: 'list'; indent: number };
+
+type LineCursor = { line: string; index: number; col: number; pendingSpaces: number };
+
+function advanceSpaces(cursor: LineCursor, limit?: number): number {
+  let consumed = 0;
+  if (cursor.pendingSpaces > 0) {
+    const take = limit === undefined ? cursor.pendingSpaces : Math.min(cursor.pendingSpaces, limit);
+    cursor.pendingSpaces -= take;
+    cursor.col += take;
+    consumed += take;
+    if (limit !== undefined && consumed >= limit) return consumed;
+  }
+  while (cursor.index < cursor.line.length) {
+    const ch = cursor.line[cursor.index];
+    if (ch === ' ') {
+      if (limit !== undefined && consumed + 1 > limit) break;
+      cursor.index++;
+      cursor.col++;
+      consumed++;
+    } else if (ch === '\t') {
+      const width = 4 - (cursor.col % 4);
+      if (limit !== undefined && consumed + width > limit) {
+        const take = limit - consumed;
+        cursor.index++;
+        cursor.col += take;
+        cursor.pendingSpaces = width - take;
+        consumed += take;
+        break;
+      }
+      cursor.index++;
+      cursor.col += width;
+      consumed += width;
+    } else {
+      break;
+    }
+  }
+  return consumed;
+}
+
+function peekSpaces(cursor: LineCursor): { spaces: number; nextIndex: number } {
+  const probe: LineCursor = { ...cursor };
+  const spaces = advanceSpaces(probe);
+  return { spaces, nextIndex: probe.index };
+}
+
+function isRestBlank(cursor: LineCursor): boolean {
+  const { nextIndex } = peekSpaces(cursor);
+  return nextIndex >= cursor.line.length;
+}
+
 /**
- * Removes CommonMark fenced code blocks (backtick or tilde fences of 3+ chars,
- * including longer fences containing shorter ones and fences running to EOF)
- * so documented examples do not trigger issue reads.
+ * Removes CommonMark fenced code blocks (including backtick/tilde fences,
+ * longer fences containing shorter ones, unclosed fences, and fences nested
+ * inside blockquotes and list items) so documented examples do not trigger
+ * fallback issue reads.
  */
 function stripFencedCodeBlocks(text: string): string {
   const lines = text.split(/\r?\n/);
   const kept: string[] = [];
+  const containers: MarkdownContainer[] = [];
   let fence: { char: string; length: number } | null = null;
+
   for (const line of lines) {
-    if (fence) {
-      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
-      if (close && close[1]![0] === fence.char && close[1]!.length >= fence.length) fence = null;
-      continue;
-    }
-    const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (open) {
-      const marker = open[1]!;
-      const info = open[2] ?? '';
-      // Per CommonMark, backtick fence info strings cannot contain backticks.
-      if (marker[0] === '~' || !info.includes('`')) {
-        fence = { char: marker[0]!, length: marker.length };
-        continue;
+    const cursor: LineCursor = { line, index: 0, col: 0, pendingSpaces: 0 };
+    let matched = 0;
+    for (const container of containers) {
+      if (container.kind === 'quote') {
+        const { spaces, nextIndex } = peekSpaces(cursor);
+        if (spaces <= 3 && line[nextIndex] === '>') {
+          advanceSpaces(cursor);
+          cursor.index++;
+          cursor.col++;
+          if (line[cursor.index] === ' ' || line[cursor.index] === '\t') advanceSpaces(cursor, 1);
+          matched++;
+        } else {
+          break;
+        }
+      } else if (isRestBlank(cursor)) {
+        matched++;
+      } else {
+        const { spaces } = peekSpaces(cursor);
+        if (spaces >= container.indent) {
+          advanceSpaces(cursor, container.indent);
+          matched++;
+        } else {
+          break;
+        }
       }
     }
-    kept.push(line);
+
+    if (fence) {
+      if (matched === containers.length) {
+        const { spaces, nextIndex } = peekSpaces(cursor);
+        if (spaces <= 3) {
+          const close = /^(`{3,}|~{3,})[ \t]*$/.exec(line.slice(nextIndex));
+          if (close && close[1]![0] === fence.char && close[1]!.length >= fence.length) fence = null;
+        }
+        continue;
+      }
+      // The enclosing blockquote or list item ended before a closing fence.
+      fence = null;
+    }
+
+    containers.length = matched;
+    if (isRestBlank(cursor)) {
+      kept.push('');
+      continue;
+    }
+
+    // Open any new enclosing blockquotes or list items on this line.
+    while (true) {
+      const { spaces, nextIndex } = peekSpaces(cursor);
+      if (spaces > 3) break;
+      if (line[nextIndex] === '>') {
+        advanceSpaces(cursor);
+        cursor.index++;
+        cursor.col++;
+        if (line[cursor.index] === ' ' || line[cursor.index] === '\t') advanceSpaces(cursor, 1);
+        containers.push({ kind: 'quote' });
+        continue;
+      }
+      const listMatch = /^([-+*]|\d{1,9}[.)])(?=$|[ \t])/.exec(line.slice(nextIndex));
+      if (listMatch) {
+        advanceSpaces(cursor);
+        const marker = listMatch[1]!;
+        cursor.index += marker.length;
+        cursor.col += marker.length;
+        const after = peekSpaces(cursor);
+        const blankAfter = after.nextIndex >= line.length;
+        const padding = blankAfter || after.spaces >= 5 ? 1 : after.spaces;
+        if (!blankAfter && after.spaces > 0) advanceSpaces(cursor, padding);
+        containers.push({ kind: 'list', indent: spaces + marker.length + padding });
+        continue;
+      }
+      break;
+    }
+
+    const { spaces, nextIndex } = peekSpaces(cursor);
+    if (spaces <= 3) {
+      const open = /^(`{3,}|~{3,})(.*)$/.exec(line.slice(nextIndex));
+      if (open) {
+        const marker = open[1]!;
+        const info = open[2] ?? '';
+        // Per CommonMark, backtick fence info strings cannot contain backticks.
+        if (marker[0] === '~' || !info.includes('`')) {
+          fence = { char: marker[0]!, length: marker.length };
+          continue;
+        }
+      }
+    }
+
+    kept.push(line.slice(cursor.index));
   }
   return kept.join('\n');
 }

@@ -1011,22 +1011,48 @@ describe('pull request review', { timeout: 30_000 }, () => {
   );
 
   it.each([
-    { name: 'tilde fence', example: '~~~md\nCloses #99\n~~~' },
-    { name: 'long fence containing triple backticks', example: '````md\n```md\nCloses #99\n```\n````' },
-    { name: 'unclosed fence extending to EOF', example: '```md\nCloses #99' },
-  ])('ignores closing references in a $name during GraphQL failure', async ({ example }) => {
+    { name: 'tilde fence', example: '~~~md\nCloses #99\n~~~', after: true },
+    { name: 'long fence containing triple backticks', example: '````md\n```md\nCloses #99\n```\n````', after: true },
+    { name: 'unclosed fence extending to EOF', example: '```md\nCloses #99', after: false },
+    { name: 'blockquote fence', example: '> ```md\n> Closes #99\n> ```', after: true },
+    { name: 'unclosed blockquote fence before real closing ref', example: '> ```md\n> Closes #99', after: true },
+    {
+      name: 'nested blockquote and list fence',
+      example: '> - Example:\n>\n>     ````md\n>     Closes #99\n>     ````',
+      after: true,
+    },
+    { name: 'bullet list item fence', example: '- Example:\n\n    ```md\n    Closes #99\n    ```', after: true },
+    {
+      name: 'unclosed list item fence before real closing ref',
+      example: '- Example:\n\n    ```md\n    Closes #99',
+      after: true,
+    },
+    { name: 'same-line list item fence', example: '- ```md\n  Closes #99\n  ```', after: true },
+    {
+      name: 'ordered list item tilde fence',
+      example: '1. Example:\n\n     ~~~md\n     Closes #99\n     ~~~',
+      after: true,
+    },
+  ])('ignores closing references in a $name during GraphQL failure', async ({ example, after }) => {
     const f = await fixture({ enabled: false, repo: 'o/r' }, { claims: true });
     try {
+      await git(f.source, 'checkout', '-q', 'feature');
+      await writeFile(join(f.source, 'settings.txt'), 'save documented\n');
+      await git(f.source, 'commit', '-q', '-am', `document examples\n\n${example}`);
+      const head = await git(f.source, 'rev-parse', 'HEAD');
+      await git(f.source, 'push', '-q', '-f', 'origin', 'feature:refs/pull/7/head');
+      await git(f.source, 'checkout', '-q', 'main');
+
       const issueReads: number[] = [];
       const gh: Gh = async (args) => {
         if (args[0] === 'pr') throw new Error('GraphQL: API rate limit already exceeded');
         if (args[0] === 'api' && args[1] === 'repos/o/r/pulls/7')
           return JSON.stringify({
             title: 'Update documentation',
-            body: `Fixes #12\n\n${example}`,
+            body: after ? `${example}\n\nFixes #12` : `Fixes #12\n\n${example}`,
             html_url: 'https://github.com/o/r/pull/7',
             base: { ref: 'main', repo: { id: 1, full_name: 'o/r' } },
-            head: { sha: f.head, repo: { id: 1 } },
+            head: { sha: head, repo: { id: 1 } },
           });
         const issue = /^repos\/o\/r\/issues\/(\d+)$/.exec(args[1] ?? '');
         if (args[0] === 'api' && issue) {
@@ -1046,8 +1072,8 @@ describe('pull request review', { timeout: 30_000 }, () => {
       expect(review.status).toBe('finished');
       const claimsPrompt = agents.tasks[0]!.prompt;
       expect(claimsPrompt).toContain('ISSUE #12: Issue 12');
-      expect(claimsPrompt).not.toContain('ISSUE #99: Issue 99');
       expect(issueReads).toEqual([12]);
+      expect(claimsPrompt).not.toContain('ISSUE #99: Issue 99');
     } finally {
       await rm(f.root, { recursive: true, force: true });
     }
