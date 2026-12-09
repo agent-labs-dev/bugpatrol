@@ -1095,6 +1095,28 @@ describe('pull request review', { timeout: 30_000 }, () => {
     },
   );
 
+  it('reports wrong-repo REST metadata without double-wrapping ConfigError', async () => {
+    const f = await fixture({ enabled: true, repo: 'github.com/o/r' });
+    try {
+      const gh: Gh = async (args) => {
+        if (args[0] === 'api' && args[1] === 'repos/o/r/pulls/7')
+          return JSON.stringify({
+            title: 'Change settings',
+            body: 'Fixes #12',
+            html_url: 'https://github.com/other/r2/pull/7',
+            base: { ref: 'main', repo: { id: 1, full_name: 'other/r2' } },
+            head: { sha: 'deadbeef', repo: { id: 1 } },
+          });
+        throw new Error(`Unexpected gh ${args.join(' ')}`);
+      };
+      await expect(reviewPullRequest(f.root, f.config, 7, { gh })).rejects.toThrow(
+        /^GitHub returned github\.com\/other\/r2 instead of github\.com\/o\/r\.$/,
+      );
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+
   it('stops a second review of a pull request while one runs, and tears the first one down', async () => {
     const f = await fixture({ enabled: false });
     try {

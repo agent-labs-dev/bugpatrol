@@ -264,9 +264,12 @@ function withHost(gh: Gh, host: string): Gh {
   };
 }
 
-type MarkdownContainer = { kind: 'quote' } | { kind: 'list'; indent: number };
+type MarkdownContainer = { kind: 'quote' } | { kind: 'list'; indent: number; empty: boolean };
 
 type LineCursor = { line: string; index: number; col: number; pendingSpaces: number };
+
+const HTML_BLOCK_1_TO_6_RE =
+  /^(?:<(?:pre|script|style|textarea)(?:$|[ \t>])|<!--|<\?|<![A-Za-z]|<!\[CDATA\[|<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:$|[ \t]|\/?>))/i;
 
 function advanceSpaces(cursor: LineCursor, limit?: number): number {
   let consumed = 0;
@@ -315,17 +318,88 @@ function isRestBlank(cursor: LineCursor): boolean {
   return nextIndex >= cursor.line.length;
 }
 
+function parseFenceOpen(cursor: LineCursor): { char: string; length: number } | null {
+  const { spaces, nextIndex } = peekSpaces(cursor);
+  if (spaces > 3) return null;
+  const open = /^(`{3,}|~{3,})(.*)$/.exec(cursor.line.slice(nextIndex));
+  if (!open) return null;
+  const marker = open[1]!;
+  const info = open[2] ?? '';
+  // Per CommonMark, backtick fence info strings cannot contain backticks.
+  if (marker[0] === '`' && info.includes('`')) return null;
+  return { char: marker[0]!, length: marker.length };
+}
+
+function isThematicBreak(cursor: LineCursor): boolean {
+  const { spaces, nextIndex } = peekSpaces(cursor);
+  if (spaces > 3) return false;
+  return /^(?:\*(?:[ \t]*\*){2,}|-(?:[ \t]*-){2,}|_(?:[ \t]*_){2,})[ \t]*$/.test(cursor.line.slice(nextIndex));
+}
+
+function isAtxHeading(cursor: LineCursor): boolean {
+  const { spaces, nextIndex } = peekSpaces(cursor);
+  if (spaces > 3) return false;
+  return /^#{1,6}(?:$|[ \t])/.test(cursor.line.slice(nextIndex));
+}
+
+function isSetextUnderline(cursor: LineCursor): boolean {
+  const { spaces, nextIndex } = peekSpaces(cursor);
+  if (spaces > 3) return false;
+  return /^(?:=+|-+)[ \t]*$/.test(cursor.line.slice(nextIndex));
+}
+
+function startsHtmlBlock1To6(cursor: LineCursor): boolean {
+  const { spaces, nextIndex } = peekSpaces(cursor);
+  if (spaces > 3) return false;
+  return HTML_BLOCK_1_TO_6_RE.test(cursor.line.slice(nextIndex));
+}
+
+function parseListMarker(
+  cursor: LineCursor,
+  interruptingParagraph: boolean,
+): { spaces: number; marker: string; padding: number; blankAfter: boolean } | null {
+  const { spaces, nextIndex } = peekSpaces(cursor);
+  if (spaces > 3 || isThematicBreak(cursor)) return null;
+  const match = /^([-+*]|\d{1,9}[.)])(?=$|[ \t])/.exec(cursor.line.slice(nextIndex));
+  if (!match) return null;
+  const marker = match[1]!;
+  const probe: LineCursor = { ...cursor };
+  advanceSpaces(probe);
+  probe.index += marker.length;
+  probe.col += marker.length;
+  const after = peekSpaces(probe);
+  const blankAfter = after.nextIndex >= probe.line.length;
+  if (interruptingParagraph) {
+    if (blankAfter) return null;
+    if (marker.length > 1 && Number(marker.slice(0, -1)) !== 1) return null;
+  }
+  const padding = blankAfter || after.spaces >= 5 ? 1 : after.spaces;
+  return { spaces, marker, padding, blankAfter };
+}
+
+function canInterruptParagraph(cursor: LineCursor): boolean {
+  const { spaces, nextIndex } = peekSpaces(cursor);
+  if (spaces > 3) return false;
+  if (cursor.line[nextIndex] === '>') return true;
+  if (parseFenceOpen(cursor)) return true;
+  if (isAtxHeading(cursor)) return true;
+  if (isThematicBreak(cursor)) return true;
+  if (startsHtmlBlock1To6(cursor)) return true;
+  return parseListMarker(cursor, true) !== null;
+}
+
 /**
  * Removes CommonMark fenced code blocks (including backtick/tilde fences,
  * longer fences containing shorter ones, unclosed fences, and fences nested
- * inside blockquotes and list items) so documented examples do not trigger
- * fallback issue reads.
+ * inside blockquotes and list items, including after lazy paragraph
+ * continuations) so documented examples do not trigger fallback issue reads.
  */
 function stripFencedCodeBlocks(text: string): string {
   const lines = text.split(/\r?\n/);
   const kept: string[] = [];
   const containers: MarkdownContainer[] = [];
   let fence: { char: string; length: number } | null = null;
+  let inParagraph = false;
 
   for (const line of lines) {
     const cursor: LineCursor = { line, index: 0, col: 0, pendingSpaces: 0 };
@@ -343,11 +417,13 @@ function stripFencedCodeBlocks(text: string): string {
           break;
         }
       } else if (isRestBlank(cursor)) {
+        if (container.empty) break;
         matched++;
       } else {
         const { spaces } = peekSpaces(cursor);
         if (spaces >= container.indent) {
           advanceSpaces(cursor, container.indent);
+          container.empty = false;
           matched++;
         } else {
           break;
@@ -368,9 +444,26 @@ function stripFencedCodeBlocks(text: string): string {
       fence = null;
     }
 
-    containers.length = matched;
+    if (matched < containers.length) {
+      // CommonMark keeps open containers across a lazy paragraph continuation line.
+      if (inParagraph && !isRestBlank(cursor) && !canInterruptParagraph(cursor)) {
+        kept.push(line.slice(cursor.index));
+        continue;
+      }
+      containers.length = matched;
+      inParagraph = false;
+    }
+
     if (isRestBlank(cursor)) {
+      inParagraph = false;
       kept.push('');
+      continue;
+    }
+
+    // A Setext heading underline closes the open paragraph (only when all containers matched).
+    if (inParagraph && isSetextUnderline(cursor)) {
+      inParagraph = false;
+      kept.push(line.slice(cursor.index));
       continue;
     }
 
@@ -384,37 +477,46 @@ function stripFencedCodeBlocks(text: string): string {
         cursor.col++;
         if (line[cursor.index] === ' ' || line[cursor.index] === '\t') advanceSpaces(cursor, 1);
         containers.push({ kind: 'quote' });
+        inParagraph = false;
         continue;
       }
-      const listMatch = /^([-+*]|\d{1,9}[.)])(?=$|[ \t])/.exec(line.slice(nextIndex));
-      if (listMatch) {
+      const list = parseListMarker(cursor, inParagraph);
+      if (list) {
         advanceSpaces(cursor);
-        const marker = listMatch[1]!;
-        cursor.index += marker.length;
-        cursor.col += marker.length;
-        const after = peekSpaces(cursor);
-        const blankAfter = after.nextIndex >= line.length;
-        const padding = blankAfter || after.spaces >= 5 ? 1 : after.spaces;
-        if (!blankAfter && after.spaces > 0) advanceSpaces(cursor, padding);
-        containers.push({ kind: 'list', indent: spaces + marker.length + padding });
+        cursor.index += list.marker.length;
+        cursor.col += list.marker.length;
+        if (!list.blankAfter) advanceSpaces(cursor, list.padding);
+        containers.push({
+          kind: 'list',
+          indent: list.spaces + list.marker.length + list.padding,
+          empty: list.blankAfter,
+        });
+        inParagraph = false;
         continue;
       }
       break;
     }
 
-    const { spaces, nextIndex } = peekSpaces(cursor);
-    if (spaces <= 3) {
-      const open = /^(`{3,}|~{3,})(.*)$/.exec(line.slice(nextIndex));
-      if (open) {
-        const marker = open[1]!;
-        const info = open[2] ?? '';
-        // Per CommonMark, backtick fence info strings cannot contain backticks.
-        if (marker[0] === '~' || !info.includes('`')) {
-          fence = { char: marker[0]!, length: marker.length };
-          continue;
-        }
-      }
+    if (isRestBlank(cursor)) {
+      inParagraph = false;
+      kept.push('');
+      continue;
     }
+
+    const openFence = parseFenceOpen(cursor);
+    if (openFence) {
+      fence = openFence;
+      inParagraph = false;
+      continue;
+    }
+
+    const { spaces } = peekSpaces(cursor);
+    inParagraph = !(
+      (!inParagraph && spaces >= 4) ||
+      isAtxHeading(cursor) ||
+      isThematicBreak(cursor) ||
+      startsHtmlBlock1To6(cursor)
+    );
 
     kept.push(line.slice(cursor.index));
   }
@@ -590,6 +692,7 @@ async function readPullRequestRest(
       },
     };
   } catch (error) {
+    if (error instanceof ConfigError) throw error;
     if ((error as NodeJS.ErrnoException).code === 'ENOENT')
       throw new ConfigError('Review stopped: the gh CLI is not installed. Install it from https://cli.github.com');
     const detail = ((error as { stderr?: string }).stderr || String(error)).trim();
