@@ -94,6 +94,22 @@ function fakeGh(
           },
         })),
       });
+    if (args[0] === 'api' && args[1] === 'repos/o/r/pulls/7')
+      return JSON.stringify({
+        title: 'Change settings',
+        body: state.body ?? 'Changes how the settings screen saves.',
+        html_url: 'https://github.com/o/r/pull/7',
+        base: { ref: 'main', repo: { id: 1, full_name: 'o/r' } },
+        head: { repo: state.fork ? { id: 2 } : { id: 1 } },
+      });
+    const restIssue = args[0] === 'api' ? /^repos\/([^/]+\/[^/]+)\/issues\/(\d+)$/.exec(args[1] ?? '') : null;
+    if (restIssue) {
+      const issue = state.issues?.find(
+        (item) => (item.repo ?? 'o/r') === restIssue[1] && String(item.number) === restIssue[2],
+      );
+      if (!issue) throw new Error(`Unexpected gh ${args.join(' ')}`);
+      return JSON.stringify(issue);
+    }
     if (args[0] === 'issue') {
       const issue = state.issues?.find(
         (item) => `https://github.com/${item.repo ?? 'o/r'}/issues/${item.number}` === args[2],
@@ -857,6 +873,87 @@ describe('pull request review', { timeout: 30_000 }, () => {
     }
   });
 
+  it('reviews with claims and posts via REST when GraphQL is rate limited', async () => {
+    const f = await fixture({ enabled: true, repo: 'o/r' }, { claims: true });
+    try {
+      await git(f.source, 'checkout', '-q', 'feature');
+      await writeFile(join(f.source, 'settings.txt'), 'save works again\n');
+      await git(f.source, 'commit', '-q', '-am', 'fix settings\n\nResolves #25');
+      const head = await git(f.source, 'rev-parse', 'HEAD');
+      await git(f.source, 'push', '-q', '-f', 'origin', 'feature:refs/pull/7/head');
+      await git(f.source, 'checkout', '-q', 'main');
+
+      const calls: { args: string[]; input?: string }[] = [];
+      const logs: string[] = [];
+      const prBody = [
+        'Fixes #12, closes o/api#19, and resolves https://github.com/o/r/issues/31.',
+        'Also fixes #404 and closes #88.',
+        '```md',
+        'Closes #99',
+        '```',
+      ].join('\n');
+      const issuesByPath: Record<string, Record<string, unknown>> = {
+        'repos/o/r/issues/12': { number: 12, title: 'Settings do not save', body: 'Saving fails.' },
+        'repos/o/api/issues/19': { number: 19, title: 'API drops fields', body: 'PATCH ignores theme.' },
+        'repos/o/r/issues/25': { number: 25, title: 'Reload resets value', body: 'Reload loses edits.' },
+        'repos/o/r/issues/31': { number: 31, title: 'Full URL closing link', body: 'URL link body.' },
+        'repos/o/r/issues/88': { number: 88, title: 'Unrelated PR', body: 'A pull request.', pull_request: {} },
+      };
+      const gh: Gh = async (args, opts) => {
+        calls.push({ args, input: opts?.input });
+        if (args[0] === '--version') return '';
+        if (args[0] !== 'api' || args[1] === 'graphql')
+          throw Object.assign(new Error('exit 1'), { stderr: 'GraphQL: API rate limit already exceeded' });
+        if (args[1] === 'repos/o/r/pulls/7')
+          return JSON.stringify({
+            title: 'Change settings',
+            body: prBody,
+            html_url: 'https://github.com/o/r/pull/7',
+            base: { ref: 'main', repo: { id: 1, full_name: 'o/r' } },
+            head: { sha: head, repo: { id: 1 } },
+          });
+        if (args[1] === 'repos/o/r/issues/404')
+          throw Object.assign(new Error('HTTP 404'), { stderr: 'gh: Not Found (HTTP 404)' });
+        if (args[1] && issuesByPath[args[1]]) return JSON.stringify(issuesByPath[args[1]]);
+        if (args.includes('--paginate')) return args[2]!.endsWith('/reviews') ? '55 oldhead PRR_55' : '';
+        if (args.some((arg) => /\/issues\/(7\/)?comments/.test(arg)))
+          return JSON.stringify({ html_url: 'https://github.com/o/r/pull/7#issuecomment-91' });
+        if (args.includes('PUT') || args.includes('DELETE')) return '{}';
+        throw new Error(`Unexpected gh ${args.join(' ')}`);
+      };
+
+      const agents = scripted('introduced', 0);
+      const review = await reviewPullRequest(f.root, f.config, 7, {
+        gh,
+        createRuntime: agents.createRuntime,
+        createDriver: screens,
+        claims: true,
+        force: true,
+        onLog: (line) => logs.push(line),
+      });
+
+      expect(review.status).toBe('finished');
+      expect(review.head).toBe(head);
+      expect(review.posted?.url).toBe('https://github.com/o/r/pull/7#issuecomment-91');
+      expect(calls.some((call) => call.args[0] === 'repo')).toBe(false);
+      expect(calls.some((call) => call.args[0] === 'issue')).toBe(false);
+      expect(calls.some((call) => call.args[1] === 'repos/o/r/issues/99')).toBe(false);
+      expect(logs.some((line) => line.includes('GraphQL: API rate limit already exceeded'))).toBe(true);
+      expect(logs.some((line) => line.includes('Could not read referenced issue o/r#404'))).toBe(true);
+      expect(logs.some((line) => line.includes('Could not replace the older review(s) of PR #7'))).toBe(true);
+      const claimsPrompt = agents.tasks[0]!.prompt;
+      expect(claimsPrompt).toContain('ISSUE #12: Settings do not save');
+      expect(claimsPrompt).toContain('ISSUE o/api#19: API drops fields');
+      expect(claimsPrompt).toContain('ISSUE #31: Full URL closing link');
+      expect(claimsPrompt).toContain('ISSUE #25: Reload resets value');
+      expect(claimsPrompt).not.toContain('ISSUE #88');
+      expect(claimsPrompt).not.toContain('ISSUE #99');
+      expect(claimsPrompt).not.toContain('ISSUE #404');
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+
   it.each(['https://ghe.example/o/r.git', 'git@ghe.example:o/r.git'])(
     'rejects REST review metadata for unrelated origin %s',
     async (origin) => {
@@ -1132,7 +1229,9 @@ describe('pull request review', { timeout: 30_000 }, () => {
       expect(review.sessions.claims).toBeUndefined();
       expect(agents.tasks.map((task) => task.role)).toEqual(['explorer', 'explorer', 'judge']);
       expect(calls.some((call) => call.args[0] === 'issue')).toBe(false);
-      expect(calls.find((call) => call.args[0] === 'pr')!.args.join(' ')).not.toContain('closingIssuesReferences');
+      expect(calls.some((call) => call.args[0] === 'pr')).toBe(false);
+      expect(calls.some((call) => call.args[0] === 'repo')).toBe(false);
+      expect(calls.some((call) => /^repos\/[^/]+\/[^/]+\/issues\/\d+$/.test(call.args[1] ?? ''))).toBe(false);
       expect(sticky()).not.toContain('What this pull request says it does');
     } finally {
       await rm(f.root, { recursive: true, force: true });

@@ -239,8 +239,99 @@ type PullRequestView = {
   isCrossRepository: boolean;
   headSha?: string;
   /** GitHub's closing links can refer to issues in another repository. */
-  closingIssuesReferences?: { url: string; repository: { name: string; owner: { login: string } } }[];
+  closingIssuesReferences?: { number?: number; url: string; repository: { name: string; owner: { login: string } } }[];
 };
+
+type ClosingIssueRef = { repo: string; number: number; authoritative: boolean };
+
+const GITHUB_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const CLOSING_KEYWORD = '(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)';
+
+function errorSummary(error: unknown): string {
+  return ((error as { stderr?: string }).stderr || String(error)).trim().split('\n')[0] ?? String(error);
+}
+
+function issueNumberFromRef(ref: { number?: number; url: string }): number | undefined {
+  if (typeof ref.number === 'number' && Number.isInteger(ref.number) && ref.number > 0) return ref.number;
+  const match = /\/issues\/(\d+)(?:$|[?#])/.exec(ref.url);
+  return match ? Number(match[1]) : undefined;
+}
+
+/**
+ * Extracts GitHub closing-keyword references from PR text and commit messages
+ * when GraphQL `closingIssuesReferences` cannot be queried (for example, when
+ * the GraphQL rate limit is exhausted).
+ */
+function parseClosingIssueRefs(repo: string, host: string, texts: string[]): ClosingIssueRef[] {
+  const seen = new Set<string>();
+  const refs: ClosingIssueRef[] = [];
+  const add = (issueRepo: string, rawNumber: string) => {
+    const number = Number(rawNumber);
+    if (!Number.isInteger(number) || number <= 0) return;
+    if (!GITHUB_REPO_RE.test(issueRepo) || issueRepo.includes('..')) return;
+    const key = `${issueRepo.toLowerCase()}#${number}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    refs.push({ repo: issueRepo, number, authoritative: false });
+  };
+  const pattern = new RegExp(
+    `\\b${CLOSING_KEYWORD}(?::[ \\t]*|[ \\t]+)(?:https?:\\/\\/([^/\\s]+)\\/([A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+)\\/issues\\/(\\d+)|([A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+)#(\\d+)|#(\\d+))\\b`,
+    'gi',
+  );
+  for (const text of texts) {
+    // Strip fenced code blocks so documented examples do not trigger issue reads.
+    const cleaned = text.replace(/```[\s\S]*?```/g, ' ');
+    for (const match of cleaned.matchAll(pattern)) {
+      const [, urlHost, urlRepo, urlNum, crossRepo, crossNum, localNum] = match;
+      if (urlHost && urlRepo && urlNum) {
+        if (urlHost.toLowerCase() === host.toLowerCase()) add(urlRepo, urlNum);
+      } else if (crossRepo && crossNum) {
+        add(crossRepo, crossNum);
+      } else if (localNum) {
+        add(repo, localNum);
+      }
+    }
+  }
+  return refs;
+}
+
+async function readClosingIssueRefs(
+  gh: Gh,
+  repo: string,
+  host: string,
+  source: string,
+  number: number,
+  body: string,
+  commits: { commit: string; message: string }[],
+  log?: (message: string) => void,
+): Promise<ClosingIssueRef[]> {
+  const repoArg = host.toLowerCase() === 'github.com' ? repo : `${host}/${repo}`;
+  try {
+    const data = JSON.parse(
+      await gh(['pr', 'view', String(number), '--repo', repoArg, '--json', 'closingIssuesReferences'], {
+        cwd: source,
+        signal: AbortSignal.timeout(15_000),
+      }),
+    ) as { closingIssuesReferences?: PullRequestView['closingIssuesReferences'] };
+    const refs: ClosingIssueRef[] = [];
+    for (const ref of data.closingIssuesReferences ?? []) {
+      const issueNumber = issueNumberFromRef(ref);
+      if (!issueNumber) continue;
+      refs.push({
+        repo: `${ref.repository.owner.login}/${ref.repository.name}`,
+        number: issueNumber,
+        authoritative: true,
+      });
+    }
+    return refs;
+  } catch (error) {
+    log?.(
+      `Could not read closing issue links via GraphQL (${errorSummary(error)}); ` +
+        'reading closing references from the pull request text over REST instead.',
+    );
+    return parseClosingIssueRefs(repo, host, [body, ...commits.map((commit) => commit.message)]);
+  }
+}
 
 async function readPullRequestView(
   gh: Gh,
@@ -298,7 +389,7 @@ async function reviewTarget(
   return { repo, host: apiHost || requestedHost || process.env.GH_HOST || 'github.com' };
 }
 
-async function readDryRunPullRequest(
+async function readPullRequestRest(
   gh: Gh,
   target: { repo: string; host: string },
   source: string,
@@ -336,6 +427,8 @@ async function readDryRunPullRequest(
       },
     };
   } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+      throw new ConfigError('Review stopped: the gh CLI is not installed. Install it from https://cli.github.com');
     const detail = ((error as { stderr?: string }).stderr || String(error)).trim();
     throw new ConfigError(`Review stopped: gh cannot read PR #${number} in ${repo}: ${detail}`);
   }
@@ -347,7 +440,7 @@ async function loadPullRequest(
   source: string,
   number: number,
   view: PullRequestView,
-  opts: { allowFork: boolean; claims: boolean; headRef: string },
+  opts: { allowFork: boolean; claims: boolean; headRef: string; host?: string; log?: (message: string) => void },
 ): Promise<PullRequest> {
   if (view.isCrossRepository && !opts.allowFork)
     throw new ConfigError(
@@ -380,20 +473,48 @@ async function loadPullRequest(
           return { commit: commit!, message: message.join('\n').trim() };
         })
     : [];
+  const host = opts.host ?? new URL(view.url).hostname;
+  const closingRefs: ClosingIssueRef[] = !opts.claims
+    ? []
+    : view.closingIssuesReferences !== undefined
+      ? view.closingIssuesReferences.flatMap((ref) => {
+          const issueNumber = issueNumberFromRef(ref);
+          return issueNumber
+            ? [
+                {
+                  repo: `${ref.repository.owner.login}/${ref.repository.name}`,
+                  number: issueNumber,
+                  authoritative: true,
+                },
+              ]
+            : [];
+        })
+      : await readClosingIssueRefs(gh, repo, host, source, number, view.body ?? '', commits, opts.log);
   const issues: PullRequest['issues'] = [];
-  for (const { url, repository } of view.closingIssuesReferences ?? []) {
-    const read = JSON.parse(await gh(['issue', 'view', url, '--json', 'number,title,body'], { cwd: source })) as {
-      number: number;
-      title: string;
-      body: string | null;
-    };
-    const issueRepo = `${repository.owner.login}/${repository.name}`;
-    issues.push({
-      number: read.number,
-      ...(issueRepo.toLowerCase() === repo.toLowerCase() ? {} : { repo: issueRepo }),
-      title: read.title,
-      body: (read.body ?? '').slice(0, ISSUE_LIMIT),
-    });
+  for (const ref of closingRefs) {
+    try {
+      const read = JSON.parse(
+        await gh(['api', `repos/${ref.repo}/issues/${ref.number}`, '--hostname', host], {
+          cwd: source,
+          signal: AbortSignal.timeout(15_000),
+        }),
+      ) as {
+        number: number;
+        title: string;
+        body: string | null;
+        pull_request?: unknown;
+      };
+      if (read.pull_request) continue;
+      issues.push({
+        number: read.number,
+        ...(ref.repo.toLowerCase() === repo.toLowerCase() ? {} : { repo: ref.repo }),
+        title: read.title,
+        body: (read.body ?? '').slice(0, ISSUE_LIMIT),
+      });
+    } catch (error) {
+      if (ref.authoritative) throw error;
+      opts.log?.(`Could not read referenced issue ${ref.repo}#${ref.number}: ${errorSummary(error)}`);
+    }
   }
   return {
     number,
@@ -1421,10 +1542,8 @@ export async function reviewPullRequest(
   const gh = opts.gh ?? defaultGh;
   const source = resolve(root, config.app.source);
   const claims = claimCheck({ config, opts });
-  // Closing issue references for claim checks are only exposed by GitHub GraphQL.
   const target = await reviewTarget(source, config.agents.github.repo);
-  const metadata =
-    opts.dryRun && !claims && target ? await readDryRunPullRequest(gh, target, source, number) : undefined;
+  const metadata = target ? await readPullRequestRest(gh, target, source, number) : undefined;
   const ready = metadata ?? (await ghReady(gh, config, source));
   if ('ok' in ready && !ready.ok)
     throw new ConfigError(ready.reason.replace('GitHub publish skipped', 'Review stopped'));
@@ -1441,19 +1560,12 @@ export async function reviewPullRequest(
   const headRef = headRefOf(number, run);
   try {
     const view = metadata?.view ?? (await readPullRequestView(gh, repo, source, number, claims));
-    if (!metadata && target) {
-      const url = new URL(view.url);
-      const viewRepo = url.pathname.split('/').slice(1, 3).join('/');
-      if (
-        url.hostname.toLowerCase() !== target.host.toLowerCase() ||
-        viewRepo.toLowerCase() !== target.repo.toLowerCase()
-      )
-        throw new ConfigError(`GitHub returned ${url.hostname}/${viewRepo} instead of ${target.host}/${target.repo}.`);
-    }
     const pr = await loadPullRequest(gh, repo, source, number, view, {
       allowFork: Boolean(opts.allowFork),
       claims,
       headRef,
+      host: target?.host,
+      log,
     });
     const budget = new ClaimBudget(config.agents.review);
     const ctx: ReviewContext = { root, source, config, workspace, repo, pr, opts, log, budget, run };
