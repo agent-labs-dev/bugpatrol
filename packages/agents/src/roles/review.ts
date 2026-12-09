@@ -257,6 +257,43 @@ function issueNumberFromRef(ref: { number?: number; url: string }): number | und
   return match ? Number(match[1]) : undefined;
 }
 
+function withHost(gh: Gh, host: string): Gh {
+  return (args, opts) => {
+    if (args[0] === 'api' && !args.includes('--hostname')) return gh([...args, '--hostname', host], opts);
+    return gh(args, opts);
+  };
+}
+
+/**
+ * Removes CommonMark fenced code blocks (backtick or tilde fences of 3+ chars,
+ * including longer fences containing shorter ones and fences running to EOF)
+ * so documented examples do not trigger issue reads.
+ */
+function stripFencedCodeBlocks(text: string): string {
+  const lines = text.split(/\r?\n/);
+  const kept: string[] = [];
+  let fence: { char: string; length: number } | null = null;
+  for (const line of lines) {
+    if (fence) {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (close && close[1]![0] === fence.char && close[1]!.length >= fence.length) fence = null;
+      continue;
+    }
+    const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (open) {
+      const marker = open[1]!;
+      const info = open[2] ?? '';
+      // Per CommonMark, backtick fence info strings cannot contain backticks.
+      if (marker[0] === '~' || !info.includes('`')) {
+        fence = { char: marker[0]!, length: marker.length };
+        continue;
+      }
+    }
+    kept.push(line);
+  }
+  return kept.join('\n');
+}
+
 /**
  * Extracts GitHub closing-keyword references from PR text and commit messages
  * when GraphQL `closingIssuesReferences` cannot be queried (for example, when
@@ -279,8 +316,7 @@ function parseClosingIssueRefs(repo: string, host: string, texts: string[]): Clo
     'gi',
   );
   for (const text of texts) {
-    // Strip fenced code blocks so documented examples do not trigger issue reads.
-    const cleaned = text.replace(/```[\s\S]*?```/g, ' ');
+    const cleaned = stripFencedCodeBlocks(text);
     for (const match of cleaned.matchAll(pattern)) {
       const [, urlHost, urlRepo, urlNum, crossRepo, crossNum, localNum] = match;
       if (urlHost && urlRepo && urlNum) {
@@ -305,7 +341,7 @@ async function readClosingIssueRefs(
   commits: { commit: string; message: string }[],
   log?: (message: string) => void,
 ): Promise<ClosingIssueRef[]> {
-  const repoArg = host.toLowerCase() === 'github.com' ? repo : `${host}/${repo}`;
+  const repoArg = `${host}/${repo}`;
   try {
     const data = JSON.parse(
       await gh(['pr', 'view', String(number), '--repo', repoArg, '--json', 'closingIssuesReferences'], {
@@ -1560,11 +1596,13 @@ export async function reviewPullRequest(
   const headRef = headRefOf(number, run);
   try {
     const view = metadata?.view ?? (await readPullRequestView(gh, repo, source, number, claims));
-    const pr = await loadPullRequest(gh, repo, source, number, view, {
+    const host = target?.host ?? new URL(view.url).hostname;
+    const hostGh = withHost(gh, host);
+    const pr = await loadPullRequest(hostGh, repo, source, number, view, {
       allowFork: Boolean(opts.allowFork),
       claims,
       headRef,
-      host: target?.host,
+      host,
       log,
     });
     const budget = new ClaimBudget(config.agents.review);
@@ -1579,7 +1617,7 @@ export async function reviewPullRequest(
       log(`Reviewing PR #${number} at ${short(pr.head)} against ${short(pr.base)} on ${pr.baseRef}.`);
       review = await runReview(ctx);
     }
-    await publishReview(ctx, gh, review, review !== last);
+    await publishReview(ctx, hostGh, review, review !== last);
     return review;
   } finally {
     // The ref of a pull request that is not there yet deletes as a no-op.

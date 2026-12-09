@@ -476,7 +476,7 @@ describe('pull request review', { timeout: 30_000 }, () => {
       // GitHub keeps a submitted review for good, so the replaced one is folded away as outdated.
       const hidden = calls.filter((call) => call.args[1] === 'graphql');
       expect(hidden.map((call) => call.args.join(' '))).toEqual([
-        expect.stringMatching(/minimizeComment\(input: \{subjectId: \$id, classifier: OUTDATED\}\).* -f id=PRR_55$/),
+        expect.stringMatching(/minimizeComment\(input: \{subjectId: \$id, classifier: OUTDATED\}\).* -f id=PRR_55\b/),
       ]);
       expect(sent('DELETE', '/comments/').map((call) => call.path)).toEqual(['repos/o/r/pulls/comments/1']);
     } finally {
@@ -525,7 +525,7 @@ describe('pull request review', { timeout: 30_000 }, () => {
       expect(sticky().startsWith(marker)).toBe(true);
       // GitHub applies the filter; it must select this name's reviews only.
       const query = calls.find((call) => call.args.includes('--paginate') && call.args[2]!.endsWith('/reviews'))!;
-      expect(query.args.at(-1)).toContain(marker);
+      expect(query.args[query.args.indexOf('--jq') + 1]).toContain(marker);
       expect(sent('PUT', '/reviews/')[0]!.input!.body).toContain(marker);
     } finally {
       await rm(f.root, { recursive: true, force: true });
@@ -575,7 +575,7 @@ describe('pull request review', { timeout: 30_000 }, () => {
       expect(first.posted?.url).toBe('https://github.com/o/r/pull/7#issuecomment-91');
       // The query finds the comment of this name only.
       const query = github.calls.find((call) => call.args[2]?.endsWith('/issues/7/comments'))!;
-      expect(query.args.at(-1)).toContain('<!-- bugpatrol:review:web -->');
+      expect(query.args[query.args.indexOf('--jq') + 1]).toContain('<!-- bugpatrol:review:web -->');
       github.state.sticky = '91';
       await run();
       expect(github.sent('POST', '/issues/7/comments')).toHaveLength(1);
@@ -949,6 +949,105 @@ describe('pull request review', { timeout: 30_000 }, () => {
       expect(claimsPrompt).not.toContain('ISSUE #88');
       expect(claimsPrompt).not.toContain('ISSUE #99');
       expect(claimsPrompt).not.toContain('ISSUE #404');
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { targetHost: 'ghe.example', ambientHost: 'github.com', claims: false },
+    { targetHost: 'github.com', ambientHost: 'other.example', claims: false },
+    { targetHost: 'github.com', ambientHost: 'other.example', claims: true },
+  ])(
+    'keeps the verified host $targetHost across closing links and publishing with GH_HOST=$ambientHost and claims=$claims',
+    async ({ targetHost, ambientHost, claims }) => {
+      const f = await fixture({ enabled: true, repo: `${targetHost}/o/r` }, { claims });
+      vi.stubEnv('GH_HOST', ambientHost);
+      try {
+        const requests: { method: string; host: string }[] = [];
+        const gh: Gh = async (args) => {
+          if (args[0] === 'pr') {
+            const repoArg = args[args.indexOf('--repo') + 1]!;
+            const host = repoArg.split('/').length === 3 ? repoArg.split('/')[0]! : process.env.GH_HOST!;
+            requests.push({ method: 'GRAPHQL', host });
+            return JSON.stringify({ closingIssuesReferences: [] });
+          }
+          if (args[0] !== 'api') throw new Error(`Unexpected gh ${args.join(' ')}`);
+          const hostIndex = args.indexOf('--hostname');
+          const host = hostIndex < 0 ? process.env.GH_HOST! : args[hostIndex + 1]!;
+          const methodIndex = args.indexOf('-X');
+          const method = methodIndex < 0 ? 'GET' : args[methodIndex + 1]!;
+          requests.push({ method, host });
+          if (args[1] === 'repos/o/r/pulls/7')
+            return JSON.stringify({
+              title: 'Change settings',
+              body: null,
+              html_url: `https://${targetHost}/o/r/pull/7`,
+              base: { ref: 'main', repo: { id: 1, full_name: 'o/r' } },
+              head: { sha: f.head, repo: { id: 1 } },
+            });
+          if (args.includes('--paginate')) return '';
+          if (args.some((arg) => /\/issues\/(7\/)?comments/.test(arg)))
+            return JSON.stringify({ html_url: `https://${targetHost}/o/r/pull/7#issuecomment-91` });
+          throw new Error(`Unexpected gh ${args.join(' ')}`);
+        };
+        const agents = scripted('introduced', 0);
+        const review = await reviewPullRequest(f.root, f.config, 7, {
+          gh,
+          createRuntime: agents.createRuntime,
+          createDriver: screens,
+        });
+        expect(review.status).toBe('finished');
+        expect(requests[0]).toEqual({ method: 'GET', host: targetHost });
+        expect(requests.filter((request) => request.method === (claims ? 'GRAPHQL' : 'POST')).length).toBeGreaterThan(
+          0,
+        );
+        expect(requests.every((request) => request.host === targetHost)).toBe(true);
+      } finally {
+        vi.unstubAllEnvs();
+        await rm(f.root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([
+    { name: 'tilde fence', example: '~~~md\nCloses #99\n~~~' },
+    { name: 'long fence containing triple backticks', example: '````md\n```md\nCloses #99\n```\n````' },
+    { name: 'unclosed fence extending to EOF', example: '```md\nCloses #99' },
+  ])('ignores closing references in a $name during GraphQL failure', async ({ example }) => {
+    const f = await fixture({ enabled: false, repo: 'o/r' }, { claims: true });
+    try {
+      const issueReads: number[] = [];
+      const gh: Gh = async (args) => {
+        if (args[0] === 'pr') throw new Error('GraphQL: API rate limit already exceeded');
+        if (args[0] === 'api' && args[1] === 'repos/o/r/pulls/7')
+          return JSON.stringify({
+            title: 'Update documentation',
+            body: `Fixes #12\n\n${example}`,
+            html_url: 'https://github.com/o/r/pull/7',
+            base: { ref: 'main', repo: { id: 1, full_name: 'o/r' } },
+            head: { sha: f.head, repo: { id: 1 } },
+          });
+        const issue = /^repos\/o\/r\/issues\/(\d+)$/.exec(args[1] ?? '');
+        if (args[0] === 'api' && issue) {
+          const num = Number(issue[1]);
+          issueReads.push(num);
+          return JSON.stringify({ number: num, title: `Issue ${num}`, body: 'Issue details.' });
+        }
+        throw new Error(`Unexpected gh ${args.join(' ')}`);
+      };
+      const agents = scripted('introduced', 0);
+      const review = await reviewPullRequest(f.root, f.config, 7, {
+        gh,
+        dryRun: true,
+        createRuntime: agents.createRuntime,
+        createDriver: screens,
+      });
+      expect(review.status).toBe('finished');
+      const claimsPrompt = agents.tasks[0]!.prompt;
+      expect(claimsPrompt).toContain('ISSUE #12: Issue 12');
+      expect(claimsPrompt).not.toContain('ISSUE #99: Issue 99');
+      expect(issueReads).toEqual([12]);
     } finally {
       await rm(f.root, { recursive: true, force: true });
     }
