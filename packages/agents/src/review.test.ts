@@ -767,7 +767,7 @@ describe('pull request review', { timeout: 30_000 }, () => {
     vi.stubEnv('SYNTHETIC_INHERITED_SECRET', 'synthetic-credential-inherited');
     vi.stubEnv('SYNTHETIC_DECLARED_SECRET', 'split-test-value');
     for (const [name, value] of Object.entries(process.env)) {
-      if (value === '1') vi.stubEnv(name, undefined);
+      if (value === '1' || value === '2' || value === '3') vi.stubEnv(name, undefined);
     }
     vi.stubEnv('SHLVL', '1');
     try {
