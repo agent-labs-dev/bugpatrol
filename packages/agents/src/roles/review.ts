@@ -239,8 +239,364 @@ type PullRequestView = {
   isCrossRepository: boolean;
   headSha?: string;
   /** GitHub's closing links can refer to issues in another repository. */
-  closingIssuesReferences?: { url: string; repository: { name: string; owner: { login: string } } }[];
+  closingIssuesReferences?: { number?: number; url: string; repository: { name: string; owner: { login: string } } }[];
 };
+
+type ClosingIssueRef = { repo: string; number: number; authoritative: boolean };
+
+const GITHUB_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const CLOSING_KEYWORD = '(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)';
+
+function errorSummary(error: unknown): string {
+  return ((error as { stderr?: string }).stderr || String(error)).trim().split('\n')[0] ?? String(error);
+}
+
+function issueNumberFromRef(ref: { number?: number; url: string }): number | undefined {
+  if (typeof ref.number === 'number' && Number.isInteger(ref.number) && ref.number > 0) return ref.number;
+  const match = /\/issues\/(\d+)(?:$|[?#])/.exec(ref.url);
+  return match ? Number(match[1]) : undefined;
+}
+
+function withHost(gh: Gh, host: string): Gh {
+  return (args, opts) => {
+    if (args[0] === 'api' && !args.includes('--hostname')) return gh([...args, '--hostname', host], opts);
+    return gh(args, opts);
+  };
+}
+
+type MarkdownContainer = { kind: 'quote' } | { kind: 'list'; indent: number; empty: boolean };
+
+type LineCursor = { line: string; index: number; col: number; pendingSpaces: number };
+
+const HTML_BLOCK_1_TO_6_RE =
+  /^(?:<(?:pre|script|style|textarea)(?:$|[ \t>])|<!--|<\?|<![A-Za-z]|<!\[CDATA\[|<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:$|[ \t]|\/?>))/i;
+
+function advanceSpaces(cursor: LineCursor, limit?: number): number {
+  let consumed = 0;
+  if (cursor.pendingSpaces > 0) {
+    const take = limit === undefined ? cursor.pendingSpaces : Math.min(cursor.pendingSpaces, limit);
+    cursor.pendingSpaces -= take;
+    cursor.col += take;
+    consumed += take;
+    if (limit !== undefined && consumed >= limit) return consumed;
+  }
+  while (cursor.index < cursor.line.length) {
+    const ch = cursor.line[cursor.index];
+    if (ch === ' ') {
+      if (limit !== undefined && consumed + 1 > limit) break;
+      cursor.index++;
+      cursor.col++;
+      consumed++;
+    } else if (ch === '\t') {
+      const width = 4 - (cursor.col % 4);
+      if (limit !== undefined && consumed + width > limit) {
+        const take = limit - consumed;
+        cursor.index++;
+        cursor.col += take;
+        cursor.pendingSpaces = width - take;
+        consumed += take;
+        break;
+      }
+      cursor.index++;
+      cursor.col += width;
+      consumed += width;
+    } else {
+      break;
+    }
+  }
+  return consumed;
+}
+
+function peekSpaces(cursor: LineCursor): { spaces: number; nextIndex: number } {
+  const probe: LineCursor = { ...cursor };
+  const spaces = advanceSpaces(probe);
+  return { spaces, nextIndex: probe.index };
+}
+
+function isRestBlank(cursor: LineCursor): boolean {
+  const { nextIndex } = peekSpaces(cursor);
+  return nextIndex >= cursor.line.length;
+}
+
+function parseFenceOpen(cursor: LineCursor): { char: string; length: number } | null {
+  const { spaces, nextIndex } = peekSpaces(cursor);
+  if (spaces > 3) return null;
+  const open = /^(`{3,}|~{3,})(.*)$/.exec(cursor.line.slice(nextIndex));
+  if (!open) return null;
+  const marker = open[1]!;
+  const info = open[2] ?? '';
+  // Per CommonMark, backtick fence info strings cannot contain backticks.
+  if (marker[0] === '`' && info.includes('`')) return null;
+  return { char: marker[0]!, length: marker.length };
+}
+
+function isThematicBreak(cursor: LineCursor): boolean {
+  const { spaces, nextIndex } = peekSpaces(cursor);
+  if (spaces > 3) return false;
+  return /^(?:\*(?:[ \t]*\*){2,}|-(?:[ \t]*-){2,}|_(?:[ \t]*_){2,})[ \t]*$/.test(cursor.line.slice(nextIndex));
+}
+
+function isAtxHeading(cursor: LineCursor): boolean {
+  const { spaces, nextIndex } = peekSpaces(cursor);
+  if (spaces > 3) return false;
+  return /^#{1,6}(?:$|[ \t])/.test(cursor.line.slice(nextIndex));
+}
+
+function isSetextUnderline(cursor: LineCursor): boolean {
+  const { spaces, nextIndex } = peekSpaces(cursor);
+  if (spaces > 3) return false;
+  return /^(?:=+|-+)[ \t]*$/.test(cursor.line.slice(nextIndex));
+}
+
+function startsHtmlBlock1To6(cursor: LineCursor): boolean {
+  const { spaces, nextIndex } = peekSpaces(cursor);
+  if (spaces > 3) return false;
+  return HTML_BLOCK_1_TO_6_RE.test(cursor.line.slice(nextIndex));
+}
+
+function parseListMarker(
+  cursor: LineCursor,
+  interruptingParagraph: boolean,
+): { spaces: number; marker: string; padding: number; blankAfter: boolean } | null {
+  const { spaces, nextIndex } = peekSpaces(cursor);
+  if (spaces > 3 || isThematicBreak(cursor)) return null;
+  const match = /^([-+*]|\d{1,9}[.)])(?=$|[ \t])/.exec(cursor.line.slice(nextIndex));
+  if (!match) return null;
+  const marker = match[1]!;
+  const probe: LineCursor = { ...cursor };
+  advanceSpaces(probe);
+  probe.index += marker.length;
+  probe.col += marker.length;
+  const after = peekSpaces(probe);
+  const blankAfter = after.nextIndex >= probe.line.length;
+  if (interruptingParagraph) {
+    if (blankAfter) return null;
+    if (marker.length > 1 && Number(marker.slice(0, -1)) !== 1) return null;
+  }
+  const padding = blankAfter || after.spaces >= 5 ? 1 : after.spaces;
+  return { spaces, marker, padding, blankAfter };
+}
+
+function canInterruptParagraph(cursor: LineCursor): boolean {
+  const { spaces, nextIndex } = peekSpaces(cursor);
+  if (spaces > 3) return false;
+  if (cursor.line[nextIndex] === '>') return true;
+  if (parseFenceOpen(cursor)) return true;
+  if (isAtxHeading(cursor)) return true;
+  if (isThematicBreak(cursor)) return true;
+  if (startsHtmlBlock1To6(cursor)) return true;
+  return parseListMarker(cursor, true) !== null;
+}
+
+/**
+ * Removes CommonMark fenced code blocks (including backtick/tilde fences,
+ * longer fences containing shorter ones, unclosed fences, and fences nested
+ * inside blockquotes and list items, including after lazy paragraph
+ * continuations) so documented examples do not trigger fallback issue reads.
+ */
+function stripFencedCodeBlocks(text: string): string {
+  const lines = text.split(/\r?\n/);
+  const kept: string[] = [];
+  const containers: MarkdownContainer[] = [];
+  let fence: { char: string; length: number } | null = null;
+  let inParagraph = false;
+
+  for (const line of lines) {
+    const cursor: LineCursor = { line, index: 0, col: 0, pendingSpaces: 0 };
+    let matched = 0;
+    for (const container of containers) {
+      if (container.kind === 'quote') {
+        const { spaces, nextIndex } = peekSpaces(cursor);
+        if (spaces <= 3 && line[nextIndex] === '>') {
+          advanceSpaces(cursor);
+          cursor.index++;
+          cursor.col++;
+          if (line[cursor.index] === ' ' || line[cursor.index] === '\t') advanceSpaces(cursor, 1);
+          matched++;
+        } else {
+          break;
+        }
+      } else if (isRestBlank(cursor)) {
+        if (container.empty) break;
+        matched++;
+      } else {
+        const { spaces } = peekSpaces(cursor);
+        if (spaces >= container.indent) {
+          advanceSpaces(cursor, container.indent);
+          container.empty = false;
+          matched++;
+        } else {
+          break;
+        }
+      }
+    }
+
+    if (fence) {
+      if (matched === containers.length) {
+        const { spaces, nextIndex } = peekSpaces(cursor);
+        if (spaces <= 3) {
+          const close = /^(`{3,}|~{3,})[ \t]*$/.exec(line.slice(nextIndex));
+          if (close && close[1]![0] === fence.char && close[1]!.length >= fence.length) fence = null;
+        }
+        continue;
+      }
+      // The enclosing blockquote or list item ended before a closing fence.
+      fence = null;
+    }
+
+    if (matched < containers.length) {
+      // CommonMark keeps open containers across a lazy paragraph continuation line.
+      if (inParagraph && !isRestBlank(cursor) && !canInterruptParagraph(cursor)) {
+        kept.push(line.slice(cursor.index));
+        continue;
+      }
+      containers.length = matched;
+      inParagraph = false;
+    }
+
+    if (isRestBlank(cursor)) {
+      inParagraph = false;
+      kept.push('');
+      continue;
+    }
+
+    // A Setext heading underline closes the open paragraph (only when all containers matched).
+    if (inParagraph && isSetextUnderline(cursor)) {
+      inParagraph = false;
+      kept.push(line.slice(cursor.index));
+      continue;
+    }
+
+    // Open any new enclosing blockquotes or list items on this line.
+    while (true) {
+      const { spaces, nextIndex } = peekSpaces(cursor);
+      if (spaces > 3) break;
+      if (line[nextIndex] === '>') {
+        advanceSpaces(cursor);
+        cursor.index++;
+        cursor.col++;
+        if (line[cursor.index] === ' ' || line[cursor.index] === '\t') advanceSpaces(cursor, 1);
+        containers.push({ kind: 'quote' });
+        inParagraph = false;
+        continue;
+      }
+      const list = parseListMarker(cursor, inParagraph);
+      if (list) {
+        advanceSpaces(cursor);
+        cursor.index += list.marker.length;
+        cursor.col += list.marker.length;
+        if (!list.blankAfter) advanceSpaces(cursor, list.padding);
+        containers.push({
+          kind: 'list',
+          indent: list.spaces + list.marker.length + list.padding,
+          empty: list.blankAfter,
+        });
+        inParagraph = false;
+        continue;
+      }
+      break;
+    }
+
+    if (isRestBlank(cursor)) {
+      inParagraph = false;
+      kept.push('');
+      continue;
+    }
+
+    const openFence = parseFenceOpen(cursor);
+    if (openFence) {
+      fence = openFence;
+      inParagraph = false;
+      continue;
+    }
+
+    const { spaces } = peekSpaces(cursor);
+    inParagraph = !(
+      (!inParagraph && spaces >= 4) ||
+      isAtxHeading(cursor) ||
+      isThematicBreak(cursor) ||
+      startsHtmlBlock1To6(cursor)
+    );
+
+    kept.push(line.slice(cursor.index));
+  }
+  return kept.join('\n');
+}
+
+/**
+ * Extracts GitHub closing-keyword references from PR text and commit messages
+ * when GraphQL `closingIssuesReferences` cannot be queried (for example, when
+ * the GraphQL rate limit is exhausted).
+ */
+function parseClosingIssueRefs(repo: string, host: string, texts: string[]): ClosingIssueRef[] {
+  const seen = new Set<string>();
+  const refs: ClosingIssueRef[] = [];
+  const add = (issueRepo: string, rawNumber: string) => {
+    const number = Number(rawNumber);
+    if (!Number.isInteger(number) || number <= 0) return;
+    if (!GITHUB_REPO_RE.test(issueRepo) || issueRepo.includes('..')) return;
+    const key = `${issueRepo.toLowerCase()}#${number}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    refs.push({ repo: issueRepo, number, authoritative: false });
+  };
+  const pattern = new RegExp(
+    `\\b${CLOSING_KEYWORD}(?::[ \\t]*|[ \\t]+)(?:https?:\\/\\/([^/\\s]+)\\/([A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+)\\/issues\\/(\\d+)|([A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+)#(\\d+)|#(\\d+))\\b`,
+    'gi',
+  );
+  for (const text of texts) {
+    const cleaned = stripFencedCodeBlocks(text);
+    for (const match of cleaned.matchAll(pattern)) {
+      const [, urlHost, urlRepo, urlNum, crossRepo, crossNum, localNum] = match;
+      if (urlHost && urlRepo && urlNum) {
+        if (urlHost.toLowerCase() === host.toLowerCase()) add(urlRepo, urlNum);
+      } else if (crossRepo && crossNum) {
+        add(crossRepo, crossNum);
+      } else if (localNum) {
+        add(repo, localNum);
+      }
+    }
+  }
+  return refs;
+}
+
+async function readClosingIssueRefs(
+  gh: Gh,
+  repo: string,
+  host: string,
+  source: string,
+  number: number,
+  body: string,
+  commits: { commit: string; message: string }[],
+  log?: (message: string) => void,
+): Promise<ClosingIssueRef[]> {
+  const repoArg = `${host}/${repo}`;
+  try {
+    const data = JSON.parse(
+      await gh(['pr', 'view', String(number), '--repo', repoArg, '--json', 'closingIssuesReferences'], {
+        cwd: source,
+        signal: AbortSignal.timeout(15_000),
+      }),
+    ) as { closingIssuesReferences?: PullRequestView['closingIssuesReferences'] };
+    const refs: ClosingIssueRef[] = [];
+    for (const ref of data.closingIssuesReferences ?? []) {
+      const issueNumber = issueNumberFromRef(ref);
+      if (!issueNumber) continue;
+      refs.push({
+        repo: `${ref.repository.owner.login}/${ref.repository.name}`,
+        number: issueNumber,
+        authoritative: true,
+      });
+    }
+    return refs;
+  } catch (error) {
+    log?.(
+      `Could not read closing issue links via GraphQL (${errorSummary(error)}); ` +
+        'reading closing references from the pull request text over REST instead.',
+    );
+    return parseClosingIssueRefs(repo, host, [body, ...commits.map((commit) => commit.message)]);
+  }
+}
 
 async function readPullRequestView(
   gh: Gh,
@@ -298,7 +654,7 @@ async function reviewTarget(
   return { repo, host: apiHost || requestedHost || process.env.GH_HOST || 'github.com' };
 }
 
-async function readDryRunPullRequest(
+async function readPullRequestRest(
   gh: Gh,
   target: { repo: string; host: string },
   source: string,
@@ -336,6 +692,9 @@ async function readDryRunPullRequest(
       },
     };
   } catch (error) {
+    if (error instanceof ConfigError) throw error;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+      throw new ConfigError('Review stopped: the gh CLI is not installed. Install it from https://cli.github.com');
     const detail = ((error as { stderr?: string }).stderr || String(error)).trim();
     throw new ConfigError(`Review stopped: gh cannot read PR #${number} in ${repo}: ${detail}`);
   }
@@ -347,7 +706,7 @@ async function loadPullRequest(
   source: string,
   number: number,
   view: PullRequestView,
-  opts: { allowFork: boolean; claims: boolean; headRef: string },
+  opts: { allowFork: boolean; claims: boolean; headRef: string; host?: string; log?: (message: string) => void },
 ): Promise<PullRequest> {
   if (view.isCrossRepository && !opts.allowFork)
     throw new ConfigError(
@@ -380,20 +739,48 @@ async function loadPullRequest(
           return { commit: commit!, message: message.join('\n').trim() };
         })
     : [];
+  const host = opts.host ?? new URL(view.url).hostname;
+  const closingRefs: ClosingIssueRef[] = !opts.claims
+    ? []
+    : view.closingIssuesReferences !== undefined
+      ? view.closingIssuesReferences.flatMap((ref) => {
+          const issueNumber = issueNumberFromRef(ref);
+          return issueNumber
+            ? [
+                {
+                  repo: `${ref.repository.owner.login}/${ref.repository.name}`,
+                  number: issueNumber,
+                  authoritative: true,
+                },
+              ]
+            : [];
+        })
+      : await readClosingIssueRefs(gh, repo, host, source, number, view.body ?? '', commits, opts.log);
   const issues: PullRequest['issues'] = [];
-  for (const { url, repository } of view.closingIssuesReferences ?? []) {
-    const read = JSON.parse(await gh(['issue', 'view', url, '--json', 'number,title,body'], { cwd: source })) as {
-      number: number;
-      title: string;
-      body: string | null;
-    };
-    const issueRepo = `${repository.owner.login}/${repository.name}`;
-    issues.push({
-      number: read.number,
-      ...(issueRepo.toLowerCase() === repo.toLowerCase() ? {} : { repo: issueRepo }),
-      title: read.title,
-      body: (read.body ?? '').slice(0, ISSUE_LIMIT),
-    });
+  for (const ref of closingRefs) {
+    try {
+      const read = JSON.parse(
+        await gh(['api', `repos/${ref.repo}/issues/${ref.number}`, '--hostname', host], {
+          cwd: source,
+          signal: AbortSignal.timeout(15_000),
+        }),
+      ) as {
+        number: number;
+        title: string;
+        body: string | null;
+        pull_request?: unknown;
+      };
+      if (read.pull_request) continue;
+      issues.push({
+        number: read.number,
+        ...(ref.repo.toLowerCase() === repo.toLowerCase() ? {} : { repo: ref.repo }),
+        title: read.title,
+        body: (read.body ?? '').slice(0, ISSUE_LIMIT),
+      });
+    } catch (error) {
+      if (ref.authoritative) throw error;
+      opts.log?.(`Could not read referenced issue ${ref.repo}#${ref.number}: ${errorSummary(error)}`);
+    }
   }
   return {
     number,
@@ -1421,10 +1808,8 @@ export async function reviewPullRequest(
   const gh = opts.gh ?? defaultGh;
   const source = resolve(root, config.app.source);
   const claims = claimCheck({ config, opts });
-  // Closing issue references for claim checks are only exposed by GitHub GraphQL.
   const target = await reviewTarget(source, config.agents.github.repo);
-  const metadata =
-    opts.dryRun && !claims && target ? await readDryRunPullRequest(gh, target, source, number) : undefined;
+  const metadata = target ? await readPullRequestRest(gh, target, source, number) : undefined;
   const ready = metadata ?? (await ghReady(gh, config, source));
   if ('ok' in ready && !ready.ok)
     throw new ConfigError(ready.reason.replace('GitHub publish skipped', 'Review stopped'));
@@ -1441,19 +1826,14 @@ export async function reviewPullRequest(
   const headRef = headRefOf(number, run);
   try {
     const view = metadata?.view ?? (await readPullRequestView(gh, repo, source, number, claims));
-    if (!metadata && target) {
-      const url = new URL(view.url);
-      const viewRepo = url.pathname.split('/').slice(1, 3).join('/');
-      if (
-        url.hostname.toLowerCase() !== target.host.toLowerCase() ||
-        viewRepo.toLowerCase() !== target.repo.toLowerCase()
-      )
-        throw new ConfigError(`GitHub returned ${url.hostname}/${viewRepo} instead of ${target.host}/${target.repo}.`);
-    }
-    const pr = await loadPullRequest(gh, repo, source, number, view, {
+    const host = target?.host ?? new URL(view.url).hostname;
+    const hostGh = withHost(gh, host);
+    const pr = await loadPullRequest(hostGh, repo, source, number, view, {
       allowFork: Boolean(opts.allowFork),
       claims,
       headRef,
+      host,
+      log,
     });
     const budget = new ClaimBudget(config.agents.review);
     const ctx: ReviewContext = { root, source, config, workspace, repo, pr, opts, log, budget, run };
@@ -1467,7 +1847,7 @@ export async function reviewPullRequest(
       log(`Reviewing PR #${number} at ${short(pr.head)} against ${short(pr.base)} on ${pr.baseRef}.`);
       review = await runReview(ctx);
     }
-    await publishReview(ctx, gh, review, review !== last);
+    await publishReview(ctx, hostGh, review, review !== last);
     return review;
   } finally {
     // The ref of a pull request that is not there yet deletes as a no-op.
