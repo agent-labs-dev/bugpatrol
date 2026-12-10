@@ -2178,7 +2178,7 @@ describe('claim judge that reaches a limit without a verdict', { timeout: 30_000
     try {
       const app = builds(f.root);
       const { gh } = fakeGh({ body: claimsBody('The dark mode switch makes the page dark.') });
-      const agents = claimAgents({ explore: { 'claim-1': 'flow' } });
+      const agents = claimAgents({ explore: { 'claim-1': 'flow' }, verdicts: {} });
       const inner = agents.createRuntime();
       let passes = 0;
       const runtime: Runtime = {
