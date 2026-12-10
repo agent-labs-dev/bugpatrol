@@ -13,8 +13,20 @@ const description =
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
+  alternates: { canonical: '/' },
   title,
   description,
+  keywords: [
+    'bugpatrol',
+    'AI QA',
+    'AI testing agents',
+    'automated bug finder',
+    'autonomous QA',
+    'Playwright AI testing',
+    'visual regression testing',
+    'exploratory testing',
+    'open source QA',
+  ],
   icons: { icon: '/assets/logo.svg' },
   openGraph: { title, description, url: siteUrl, type: 'website', images: ['assets/social-preview.png'] },
   twitter: { card: 'summary_large_image', title, description, images: ['assets/social-preview.png'] },

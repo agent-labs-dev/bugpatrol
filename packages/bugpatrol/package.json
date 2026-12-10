@@ -2,6 +2,27 @@
   "name": "bugpatrol",
   "version": "0.1.0",
   "description": "AI agents that explore your app, find bugs, and fix them.",
+  "homepage": "https://www.bugpatrol.ai",
+  "bugs": {
+    "url": "https://github.com/agent-labs-dev/bugpatrol/issues"
+  },
+  "keywords": [
+    "ai",
+    "qa",
+    "testing",
+    "agents",
+    "bug-finder",
+    "e2e",
+    "playwright",
+    "visual-regression",
+    "automated-testing",
+    "autonomous-qa",
+    "exploratory-testing",
+    "electron",
+    "maestro",
+    "mcp",
+    "ci"
+  ],
   "license": "Apache-2.0",
   "type": "module",
   "bin": {

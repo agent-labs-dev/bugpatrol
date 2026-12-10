@@ -2,6 +2,19 @@
   "name": "bughunters",
   "version": "0.1.0",
   "description": "The earlier name of Bugpatrol. It installs and runs the same version of bugpatrol.",
+  "homepage": "https://www.bugpatrol.ai",
+  "bugs": {
+    "url": "https://github.com/agent-labs-dev/bugpatrol/issues"
+  },
+  "keywords": [
+    "bugpatrol",
+    "ai",
+    "qa",
+    "testing",
+    "agents",
+    "playwright",
+    "automated-testing"
+  ],
   "license": "Apache-2.0",
   "type": "module",
   "bin": {
