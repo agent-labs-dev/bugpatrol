@@ -19,6 +19,9 @@ type Options = {
   profile?: string;
 };
 
+/** A background setup command, the app's server, that exited while the app ran: when, and how. */
+export type ServerDown = { at: string; reason: string };
+
 type RunningApp = {
   vars: Vars;
   /**
@@ -30,12 +33,23 @@ type RunningApp = {
   contract?: Contract;
   /** Read-only mode or `app.connect.deny`: the requests that they blocked, to give to the driver. */
   writes?: WriteLog;
+  /**
+   * The first background setup command that exited after setup finished, or
+   * undefined while each one runs. Whatever the app shows after that time
+   * comes from a dead server, not from the code under test.
+   */
+  serverDown(): ServerDown | undefined;
   stop(): Promise<void>;
 };
 
 /** Shell commands belong to the app configuration. A source override swaps commands rooted at app.source into the worktree; every command receives BUGPATROL_SOURCE (and BUGHUNTERS_SOURCE, its name before the rename). Output is redacted. */
 export async function startApp(app: AppConfig, opts: Options): Promise<RunningApp> {
   const children: ChildProcess[] = [];
+  // Set when setup finishes. A background command that exits before that, with its readiness met,
+  // launched the server and left; one that exits after it was the server.
+  let running = false;
+  let stopping = false;
+  let down: ServerDown | undefined;
   const report = (message: string) => opts.emit?.(opts.vars.redact(message) as string);
   const configuredSource = resolve(opts.root, app.source);
   const effectiveSource = opts.source ?? configuredSource;
@@ -158,6 +172,14 @@ export async function startApp(app: AppConfig, opts: Options): Promise<RunningAp
           });
         }
         children.push(child);
+        child.once('exit', (code, signal) => {
+          if (!running || stopping || down) return;
+          down = {
+            at: new Date().toISOString(),
+            reason: `the background setup command \`${opts.vars.redact(shell)}\` exited (${signal ? `signal ${signal}` : `exit ${code}`})`,
+          };
+          report(`The app's server stopped: ${down.reason}`);
+        });
       } else {
         const { code, signal } = await closed;
         if (code !== 0) {
@@ -250,6 +272,7 @@ export async function startApp(app: AppConfig, opts: Options): Promise<RunningAp
     for (const command of app.setup) {
       await run(command, 'Setup');
     }
+    running = true;
     if (app.platform === 'api')
       contract = await loadContract(opts.root, app.connect, opts.vars.resolve.bind(opts.vars), opts.profile);
   } catch (error) {
@@ -272,7 +295,9 @@ export async function startApp(app: AppConfig, opts: Options): Promise<RunningAp
     vars: opts.vars,
     ...(contract ? { contract } : {}),
     ...(writes ? { writes } : {}),
+    serverDown: () => down,
     async stop() {
+      stopping = true;
       for (const command of app.teardown) {
         try {
           await run(command, 'Teardown');

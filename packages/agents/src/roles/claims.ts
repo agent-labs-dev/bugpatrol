@@ -12,6 +12,7 @@ import {
   type ClaimOutput,
   type ClaimReplay,
   type ClaimVerdict,
+  InfrastructureError,
   type Platform,
   type PrReview,
   paths,
@@ -651,8 +652,8 @@ async function judgeClaims(
       },
     },
   ];
-  await claimJudge(ctx, review, {
-    session: 'claimJudge',
+  const task = {
+    session: 'claimJudge' as const,
     start: `Judging ${tested.length} claim(s) of PR #${pr.number}`,
     system: judgeClaimVerdictsSystem(lessonsFor(await workspace.readMemory(), 'judge')),
     prompt: [
@@ -663,7 +664,16 @@ async function judgeClaims(
     ].join('\n\n'),
     tools,
     summary: () => `PR #${pr.number}: ${verdicts.size} of ${tested.length} claim(s) judged`,
-  });
+  };
+  const pass = () => claimJudge(ctx, review, task);
+  // A pass that judged no claim is a judge failure: its claims are not untested, they are unread.
+  if (!(await pass()) || verdicts.size) return verdicts;
+  ctx.log(`The claim judge judged none of the ${tested.length} claim(s) of PR #${pr.number}. Judging once more.`);
+  await pass();
+  if (!verdicts.size)
+    throw new InfrastructureError(
+      `The claim judge judged none of the ${tested.length} claim(s) of PR #${pr.number} in two passes${ctx.budget.spent ? `: ${ctx.budget.spent}` : '.'}`,
+    );
   return verdicts;
 }
 

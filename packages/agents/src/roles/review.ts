@@ -24,7 +24,7 @@ import { type Capabilities, detectCapabilities } from '../capabilities.js';
 import { readExchanges, screenshotOf } from '../evidence.js';
 import { defaultGh, ensureAssetsBranch, type Gh, ghReady, limitBody, uploadImage } from '../github.js';
 import { type AppGuide, noGuide, readGuide } from '../guide.js';
-import { startApp } from '../lifecycle.js';
+import { type ServerDown, startApp } from '../lifecycle.js';
 import { withSessionLogs } from '../logs.js';
 import { activePatrolPid, alive } from '../patrol.js';
 import {
@@ -840,12 +840,20 @@ async function withWorktree<T>(
   }
 }
 
-/** Starts the app from one commit of the pull request, in its own worktree. */
+/**
+ * Starts the app from one commit of the pull request, in its own worktree.
+ * `serverDown` says whether the app's server stopped, and when.
+ */
 async function withBuild<T>(
   ctx: ReviewContext,
   name: 'head' | 'base',
   commit: string,
-  run: (driver: Driver, vars: Vars, fresh: () => Promise<Driver>) => Promise<T>,
+  run: (
+    driver: Driver,
+    vars: Vars,
+    fresh: () => Promise<Driver>,
+    serverDown: () => ServerDown | undefined,
+  ) => Promise<T>,
 ): Promise<T> {
   const { root, config } = ctx;
   return withWorktree(ctx, name, commit, async (worktree) => {
@@ -888,7 +896,8 @@ async function withBuild<T>(
         await next.connect();
         return next;
       };
-      return await run(await connect(), vars, connect);
+      const started = app;
+      return await run(await connect(), vars, connect, () => started.serverDown());
     } finally {
       try {
         await driver?.close();
@@ -899,16 +908,20 @@ async function withBuild<T>(
   });
 }
 
-/** The explorer tests what the diff can affect on the pull request build. Each report is a candidate. */
+/**
+ * The explorer tests what the diff can affect on the pull request build. Each
+ * report is a candidate. `down` is set when the app's server stopped during
+ * the session.
+ */
 async function exploreHead(
   ctx: ReviewContext,
   review: PrReview,
   guide: AppGuide,
   claims: Claim[],
   flows: Map<string, ClaimFlow>,
-): Promise<Candidate[]> {
+): Promise<{ candidates: Candidate[]; down?: ServerDown }> {
   const { root, config, workspace, pr, opts } = ctx;
-  return withBuild(ctx, 'head', pr.head, async (driver, vars) => {
+  return withBuild(ctx, 'head', pr.head, async (driver, vars, _fresh, serverDown) => {
     const record = await workspace.startSession('explorer');
     review.sessions.explorer = record.id;
     const session = new AgentSession(root, config, vars, record.id, 'explorer', driver, ctx.log);
@@ -982,7 +995,8 @@ async function exploreHead(
       });
       session.emit({ kind: 'session-end', summary: `${candidates.length} candidate(s) on PR #${pr.number}` });
       await session.idle(outcome.costUsd);
-      return candidates;
+      const down = serverDown();
+      return { candidates, ...(down ? { down } : {}) };
     } catch (error) {
       await workspace.endSession(record.id, { status: 'failed', summary: String(error) });
       await session.idle();
@@ -1014,8 +1028,10 @@ async function captureBase(
     steps: candidate.evidence.steps ?? [],
     reported: candidate.evidence.capture,
   }));
+  // `all`: a base screen captured before the failure is no evidence either.
+  let failure: { reason: string; all: boolean } | undefined;
   try {
-    await withBuild(ctx, 'base', pr.base, async (driver, vars) => {
+    await withBuild(ctx, 'base', pr.base, async (driver, vars, _fresh, serverDown) => {
       const record = await workspace.startSession('explorer');
       review.sessions.base = record.id;
       const session = new AgentSession(root, config, vars, record.id, 'explorer', driver, ctx.log);
@@ -1049,15 +1065,25 @@ async function captureBase(
         await session.idle(cost);
         opts.onSession?.();
       }
+      // No capture says when it was taken, so none of them shows the base build once its server stopped.
+      const down = serverDown();
+      if (down)
+        failure = {
+          reason: `The base build's server stopped while Bugpatrol repeated the flows: ${down.reason}`,
+          all: true,
+        };
     });
   } catch (error) {
-    const reason = `The base build did not run: ${String(error).split('\n')[0]}`;
-    ctx.log(reason);
-    review.baseError = new Vars(ctx.config.app.secrets).redact(reason) as string;
+    failure = { reason: `The base build did not run: ${String(error).split('\n')[0]}`, all: false };
+  }
+  if (failure) {
+    ctx.log(failure.reason);
+    review.baseError = new Vars(ctx.config.app.secrets).redact(failure.reason) as string;
     for (const target of targets)
-      if (!target.capture.after) {
+      if (failure.all || !target.capture.after) {
+        delete target.capture.after;
         target.capture.reached = false;
-        target.capture.note = reason;
+        target.capture.note = failure.reason;
       }
   }
   return targets;
@@ -1205,23 +1231,28 @@ async function judgeFindings(
     opts.onSession?.();
   }
   return candidates.map((candidate, index) => ({
+    ...unclearFinding(candidate, 'The judge gave no verdict.'),
+    ...verdicts.get(candidate.id),
+    base: targets[index]!.capture.after,
+    baseNote: baseNote(index) || undefined,
+  }));
+}
+
+/** A finding with no verdict of the judge. It is never shown as the pull request's fault. */
+function unclearFinding(candidate: Candidate, reason: string): ReviewFinding {
+  return {
     candidateId: candidate.id,
     screenId: candidate.screenId,
-    // A finding that the judge did not reach is never shown as the pull request's fault.
-    ...(verdicts.get(candidate.id) ?? {
-      verdict: 'unclear' as const,
-      title: candidate.summary.slice(0, 80),
-      severity: candidate.severity,
-      reason: 'The judge gave no verdict.',
-    }),
+    verdict: 'unclear',
+    title: candidate.summary.slice(0, 80),
+    severity: candidate.severity,
+    reason,
     steps: [
       ...(candidate.evidence.routineId ? [`Run the routine ${candidate.evidence.routineId}`] : []),
       ...(candidate.evidence.steps ?? []).map(stepWords),
     ],
     head: screenshotOf(candidate.evidence.capture),
-    base: targets[index]!.capture.after,
-    baseNote: baseNote(index) || undefined,
-  }));
+  };
 }
 
 /**
@@ -1503,7 +1534,7 @@ async function runReview(ctx: ReviewContext): Promise<PrReview> {
           : new Map<string, string>();
       // A benchmark measures its claims; the explorer tests the others.
       const toExplore = toTest.filter((claim) => explorable(claim) && !picks.has(claim.id));
-      const candidates = await exploreHead(ctx, review, guide, toExplore, flows);
+      const { candidates, down } = await exploreHead(ctx, review, guide, toExplore, flows);
       if (claims) {
         const measured = await ctx.budget.timed(() =>
           runBenches(ctx, picks, (run) =>
@@ -1530,8 +1561,21 @@ async function runReview(ctx: ReviewContext): Promise<PrReview> {
       }
       // With no report there is nothing to compare, so the base build does not start.
       if (candidates.length) {
-        const targets = await captureBase(ctx, review, guide, candidates);
-        review.findings = await judgeFindings(ctx, review, candidates, targets);
+        // A report from after the app's server stopped shows the dead server, not the change, so it is
+        // neither compared nor judged.
+        const live = candidates.filter((candidate) => !down || candidate.createdAt < down.at);
+        const targets = live.length ? await captureBase(ctx, review, guide, live) : [];
+        const judged = live.length ? await judgeFindings(ctx, review, live, targets) : [];
+        review.findings = candidates.map(
+          (candidate) =>
+            judged.find((finding) => finding.candidateId === candidate.id) ??
+            unclearFinding(
+              candidate,
+              new Vars(ctx.config.app.secrets).redact(
+                `The app's server had stopped when the explorer saw this, so it says nothing about the pull request: ${down!.reason}.`,
+              ) as string,
+            ),
+        );
         await settleCandidates(ctx, review.sessions.explorer!, review.findings);
       }
     }

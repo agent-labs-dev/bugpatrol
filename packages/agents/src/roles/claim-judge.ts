@@ -89,8 +89,8 @@ export class ClaimBudget {
  * One judge session of the claim check, with no driver: it writes or
  * classifies the claims, picks the benchmarks, or gives the verdicts. The
  * tools hold what it decides. It gets what is left of the limits of the
- * claim check, and does not start when nothing is left. A runtime that
- * throws fails the review.
+ * claim check, and does not start when nothing is left: it then returns
+ * false. A runtime that throws fails the review.
  */
 export async function claimJudge(
   ctx: ReviewContext,
@@ -103,11 +103,11 @@ export async function claimJudge(
     tools: Tool[];
     summary: () => string;
   },
-): Promise<void> {
+): Promise<boolean> {
   const { root, config, workspace, opts, budget } = ctx;
   if (budget.spent) {
     ctx.log(`${task.start}: skipped. ${budget.spent}`);
-    return;
+    return false;
   }
   const record = await workspace.startSession('judge');
   review.sessions[task.session] = record.id;
@@ -147,4 +147,5 @@ export async function claimJudge(
     await session.idle(cost);
     opts.onSession?.();
   }
+  return true;
 }
