@@ -2172,6 +2172,44 @@ describe('claim judge that judges nothing', { timeout: 30_000 }, () => {
   });
 });
 
+describe('claim judge that reaches a limit without a verdict', { timeout: 30_000 }, () => {
+  it('leaves the claims untested with the limit as the reason, rather than fail the review', async () => {
+    const f = await fixture();
+    try {
+      const app = builds(f.root);
+      const { gh } = fakeGh({ body: claimsBody('The dark mode switch makes the page dark.') });
+      const agents = claimAgents({ explore: { 'claim-1': 'flow' } });
+      const inner = agents.createRuntime();
+      let passes = 0;
+      const runtime: Runtime = {
+        label: 'scripted',
+        async run(task, emit) {
+          if (!tool(task, 'view_claim')) return inner.run(task, emit);
+          passes++;
+          return { stop: 'done', steps: 4, costUsd: 0, summary: 'Out of steps.' };
+        },
+      };
+      const review = await reviewPullRequest(f.root, claimConfig(app.prepare, { enabled: false }, { maxSteps: 9 }), 7, {
+        gh,
+        createRuntime: () => runtime,
+        createDriver: app.createDriver,
+        dryRun: true,
+      });
+      expect(passes).toBe(1);
+      expect(review.claims).toMatchObject([
+        {
+          claim: { id: 'claim-1' },
+          verdict: 'untested',
+          reason:
+            'The claim check reached its limit of 9 model steps (agents.review.maxSteps) before it finished this claim.',
+        },
+      ]);
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('claim check limits', { timeout: 30_000 }, () => {
   const review = async (limits: Record<string, unknown>) => {
     const f = await fixture();

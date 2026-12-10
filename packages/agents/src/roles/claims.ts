@@ -687,12 +687,12 @@ async function judgeClaims(
   };
   const pass = () => claimJudge(ctx, review, task);
   // A pass that judged no claim is a judge failure: its claims are not untested, they are unread.
-  if (!(await pass()) || verdicts.size) return verdicts;
+  // A spent limit is not a failure: the claims left over stay untested, and the reason names the limit.
+  if (!(await pass()) || verdicts.size || ctx.budget.spent) return verdicts;
   ctx.log(`The claim judge judged none of the ${tested.length} claim(s) of PR #${pr.number}. Judging once more.`);
-  await pass();
-  if (!verdicts.size)
+  if ((await pass()) && !verdicts.size && !ctx.budget.spent)
     throw new InfrastructureError(
-      `The claim judge judged none of the ${tested.length} claim(s) of PR #${pr.number} in two passes${ctx.budget.spent ? `: ${ctx.budget.spent}` : '.'}`,
+      `The claim judge judged none of the ${tested.length} claim(s) of PR #${pr.number} in two passes.`,
     );
   return verdicts;
 }
