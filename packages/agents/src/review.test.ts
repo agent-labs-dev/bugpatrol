@@ -760,6 +760,53 @@ describe('pull request review', { timeout: 30_000 }, () => {
     }
   });
 
+  it('judges a report whose evidence the explorer captured before the app server stopped', async () => {
+    const f = await fixture();
+    try {
+      const config = parseConfig({
+        version: 1,
+        app: {
+          source: 'source',
+          connect: { url: 'fake://home' },
+          setup: [{ run: 'echo $$ > server.pid; echo UP; exec sleep 30', background: true, readyWhen: 'UP' }],
+        },
+        agents: { github: { enabled: true, repo: 'o/r' } },
+      });
+      const { gh } = fakeGh();
+      const agents = scripted('introduced', 1, 1);
+      const scriptedRuntime = agents.createRuntime();
+      // The explorer sees the bug, the server dies while it writes the report, and the evidence stays valid.
+      const runtime: Runtime = {
+        label: 'scripted',
+        async run(task, emit) {
+          if (!tool(task, 'report_bug')) return scriptedRuntime.run(task, emit);
+          agents.tasks.push(task);
+          await tool(task, 'open').run({ url: 'fake://settings' });
+          const pid = Number(await readFile(join(f.root, 'server.pid'), 'utf8'));
+          process.kill(pid, 'SIGKILL');
+          await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
+          await tool(task, 'report_bug').run({
+            screen_id: 'unrecorded',
+            title: 'Save does nothing',
+            what_is_wrong: 'The save button does not save.',
+            expected: 'The settings are saved.',
+            severity: 'major',
+          });
+          await tool(task, 'finish').run({ tested: ['The settings screen'], untested: [] });
+          return { stop: 'done', steps: 3, costUsd: 0.5, finished: true };
+        },
+      };
+      const review = await reviewPullRequest(f.root, config, 7, {
+        gh,
+        createRuntime: () => runtime,
+        createDriver: screens,
+      });
+      expect(review.findings).toMatchObject([{ verdict: 'introduced' }]);
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+
   it('on the same commit, edits its PR comment and tests nothing', async () => {
     const f = await fixture();
     try {

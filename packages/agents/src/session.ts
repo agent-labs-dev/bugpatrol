@@ -25,6 +25,8 @@ export class AgentSession {
   previousObservation?: Observation;
   /** The last capture file: a PNG, or the exchange JSON of an API. */
   lastCapture?: string;
+  /** When the last capture was taken: the time the evidence was seen, not the time a report of it is made. */
+  lastCapturedAt?: string;
   /** The text of the terminal beside the last capture (see `Evidence`), on a CLI app. */
   lastTerminal?: string;
   lastScreenId?: string;
@@ -90,6 +92,7 @@ export class AgentSession {
           this.lastObservation = undefined;
           this.previousObservation = undefined;
           this.lastCapture = undefined;
+          this.lastCapturedAt = undefined;
           this.lastTerminal = undefined;
           this.lastScreenId = undefined;
           this.lastScreenLocation = undefined;
@@ -202,6 +205,7 @@ export class AgentSession {
     }
     this.lastObservation = observation;
     this.lastCapture = file;
+    this.lastCapturedAt = new Date().toISOString();
     this.lastTerminal =
       file && observation.terminal
         ? await this.workspace.saveTerminalText(file, this.vars.redact(terminalRecord(observation.terminal)) as string)
