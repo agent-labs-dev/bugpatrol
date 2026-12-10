@@ -21,6 +21,7 @@ import {
 } from '@bugpatrol/core';
 import { castGif, type Driver, inlineGif, type Observation } from '@bugpatrol/drivers';
 import { captureParts } from '../evidence.js';
+import { deadServerReason, type ServerDown } from '../lifecycle.js';
 import { compareOutputs, outputOf } from '../outputs.js';
 import { judgeClaimVerdictsSystem } from '../prompts.js';
 import { assertionWords, bugMisses, checkAssertions, confirmFailure, replaySteps } from '../replay.js';
@@ -213,12 +214,17 @@ const CLAIM_TOOLS = new Set(['start_claim', 'save_claim', 'note_claim', 'skip_cl
  * from start_claim until the claim is saved. `charge` takes the same share
  * of the cost of the session once it ends. With no limit left, start_claim
  * refuses, and the claims left over stay untested.
+ *
+ * Once `serverDown` says the app's server stopped, the explorer sees the dead
+ * server, so each claim that it saves, notes or skips from then on stays
+ * untested with that reason.
  */
 export function claimTools(
   session: AgentSession,
   ctx: Pick<ReviewContext, 'root' | 'config' | 'pr' | 'budget'>,
   claims: Claim[],
   flows: Map<string, ClaimFlow>,
+  serverDown: () => ServerDown | undefined,
 ): { tools: Tool[]; meter: (tool: Tool) => Tool; charge: (outcome: { steps: number; costUsd: number }) => void } {
   let started: string | undefined;
   let claimSteps = 0;
@@ -229,6 +235,14 @@ export function claimTools(
   const checks = CHECKS[session.config.app.platform];
   const redact = (value: unknown) => session.vars.redact(String(value ?? '').trim()) as string;
   const known = (input: Record<string, unknown>) => claims.find((claim) => claim.id === input.claim);
+  const dead = (claim: Claim) => {
+    const down = serverDown();
+    if (!down) return undefined;
+    const reason = redact(deadServerReason(down));
+    flows.set(claim.id, { kind: 'skip', reason });
+    end();
+    return response(`${reason} ${claim.id} stays untested.`);
+  };
   const unknown = () => ({
     ...response(`Unknown claim. The claims to test: ${claims.map((claim) => claim.id).join(', ')}.`),
     isError: true,
@@ -282,6 +296,8 @@ export function claimTools(
         if (!claim) return unknown();
         if (started !== claim.id)
           return { ...response(`Call start_claim for ${claim.id} first, before its flow.`), isError: true };
+        const stopped = dead(claim);
+        if (stopped) return stopped;
         const assert = checks ? assertionsOf(checks, input, redact) : [];
         if (typeof assert === 'string') return { ...response(assert), isError: true };
         if (input.same !== undefined && typeof input.same !== 'boolean')
@@ -352,6 +368,8 @@ export function claimTools(
       async run(input) {
         const claim = known(input);
         if (!claim) return unknown();
+        const stopped = dead(claim);
+        if (stopped) return stopped;
         flows.set(claim.id, {
           kind: 'note',
           did: redact(input.did),
@@ -369,6 +387,8 @@ export function claimTools(
       async run(input) {
         const claim = known(input);
         if (!claim) return unknown();
+        const stopped = dead(claim);
+        if (stopped) return stopped;
         const reason = redact(input.reason);
         if (!reason) return { ...response('Say in reason why you cannot test the claim.'), isError: true };
         flows.set(claim.id, { kind: 'skip', reason });

@@ -32,18 +32,25 @@ describe('startApp', () => {
     }
   });
 
-  it('says when the server stopped after setup, and not for a launcher that left during setup or a stop', async () => {
+  it('says when the server stopped, and not for a launcher that left after setup or a stop', async () => {
     const root = await mkdtemp(join(tmpdir(), 'bugpatrol-life-'));
     const emitted: string[] = [];
     try {
       const app = appSchema.parse({
         setup: [
-          { run: 'echo LAUNCHED', background: true, readyWhen: 'LAUNCHED', timeoutMs: 1000 },
-          { run: 'sleep 0.2' },
           { run: 'echo $$ > server.pid; echo UP; exec sleep 20', background: true, readyWhen: 'UP', timeoutMs: 1000 },
+          // A launcher, as `docker compose up -d`: it says the app is ready and leaves with exit 0 after setup.
+          {
+            run: 'echo $$ > launcher.pid; echo LAUNCHED; sleep 0.3',
+            background: true,
+            readyWhen: 'LAUNCHED',
+            timeoutMs: 1000,
+          },
         ],
       });
       const running = await startApp(app, { root, vars: new Vars(), emit: (line) => emitted.push(line) });
+      const launcher = Number(await readFile(join(root, 'launcher.pid'), 'utf8'));
+      await vi.waitFor(() => expect(() => process.kill(launcher, 0)).toThrow());
       expect(running.serverDown()).toBeUndefined();
       const before = new Date().toISOString();
       process.kill(Number(await readFile(join(root, 'server.pid'), 'utf8')), 'SIGKILL');
@@ -60,6 +67,22 @@ describe('startApp', () => {
       const again = await startApp(app, { root, vars: new Vars() });
       await again.stop();
       expect(again.serverDown()).toBeUndefined();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('says when a server failed after its readiness, while setup still ran', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'bugpatrol-life-'));
+    try {
+      const app = appSchema.parse({
+        setup: [{ run: 'echo UP; exit 3', background: true, readyWhen: 'UP', timeoutMs: 1000 }, { run: 'sleep 0.3' }],
+      });
+      const running = await startApp(app, { root, vars: new Vars() });
+      await vi.waitFor(() =>
+        expect(running.serverDown()?.reason).toBe('the background setup command `echo UP; exit 3` exited (exit 3)'),
+      );
+      await running.stop();
     } finally {
       await rm(root, { recursive: true, force: true });
     }

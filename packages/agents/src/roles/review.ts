@@ -24,7 +24,7 @@ import { type Capabilities, detectCapabilities } from '../capabilities.js';
 import { readExchanges, screenshotOf } from '../evidence.js';
 import { defaultGh, ensureAssetsBranch, type Gh, ghReady, limitBody, uploadImage } from '../github.js';
 import { type AppGuide, noGuide, readGuide } from '../guide.js';
-import { type ServerDown, startApp } from '../lifecycle.js';
+import { deadServerReason, type ServerDown, startApp } from '../lifecycle.js';
 import { withSessionLogs } from '../logs.js';
 import { activePatrolPid, alive } from '../patrol.js';
 import {
@@ -927,7 +927,7 @@ async function exploreHead(
     const session = new AgentSession(root, config, vars, record.id, 'explorer', driver, ctx.log);
     opts.onSession?.(session);
     const runtime = (opts.createRuntime ?? makeRuntime)(config.agents.explorer.use);
-    const claimWork = claims.length ? claimTools(session, ctx, claims, flows) : undefined;
+    const claimWork = claims.length ? claimTools(session, ctx, claims, flows, serverDown) : undefined;
     const maxSteps = opts.maxSteps ?? config.agents.explorer.maxSteps;
     await session.activity(`Reviewing PR #${pr.number}`, 0, runtime.label);
     session.emit({ kind: 'session-start', summary: `Reviewing PR #${pr.number}: ${pr.title}` });
@@ -1569,12 +1569,7 @@ async function runReview(ctx: ReviewContext): Promise<PrReview> {
         review.findings = candidates.map(
           (candidate) =>
             judged.find((finding) => finding.candidateId === candidate.id) ??
-            unclearFinding(
-              candidate,
-              new Vars(ctx.config.app.secrets).redact(
-                `The app's server had stopped when the explorer saw this, so it says nothing about the pull request: ${down!.reason}.`,
-              ) as string,
-            ),
+            unclearFinding(candidate, new Vars(ctx.config.app.secrets).redact(deadServerReason(down!)) as string),
         );
         await settleCandidates(ctx, review.sessions.explorer!, review.findings);
       }

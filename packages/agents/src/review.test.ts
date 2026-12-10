@@ -2030,6 +2030,47 @@ describe('claim check', { timeout: 30_000 }, () => {
   });
 });
 
+describe('claim check on a dead server', { timeout: 30_000 }, () => {
+  it('leaves a claim untested when the explorer checked it after the app server stopped', async () => {
+    const f = await fixture();
+    try {
+      const app = builds(f.root);
+      const config = parseConfig({
+        version: 1,
+        app: {
+          source: 'source',
+          connect: { url: 'fake://home' },
+          setup: [{ run: 'echo $$ > server.pid; echo UP; exec sleep 30', background: true, readyWhen: 'UP' }],
+        },
+        agents: { github: { enabled: false }, review: { claims: true }, fixer: { retest: { prepare: app.prepare } } },
+      });
+      const { gh } = fakeGh({ body: claimsBody('A save shows a toast.') });
+      const reason =
+        "The app's server had stopped when the explorer saw this, so it says nothing about the pull request: " +
+        'the background setup command `echo $$ > server.pid; echo UP; exec sleep 30` exited (signal SIGKILL).';
+      // The server dies before the explorer notes the claim.
+      const agents = claimAgents({ explore: { 'claim-1': 'note' }, verdicts: {} }, async (task) => {
+        process.kill(Number(await readFile(join(f.root, 'server.pid'), 'utf8')), 'SIGKILL');
+        await vi.waitFor(async () => {
+          const said = await tool(task, 'skip_claim').run({ claim: 'claim-1', reason: 'The page is blank.' });
+          expect(said.content[0]).toMatchObject({ text: `${reason} claim-1 stays untested.` });
+        });
+      });
+      const review = await reviewPullRequest(f.root, config, 7, {
+        gh,
+        createRuntime: agents.createRuntime,
+        createDriver: app.createDriver,
+        dryRun: true,
+      });
+      expect(review.claims).toMatchObject([{ claim: { id: 'claim-1' }, verdict: 'untested', reason }]);
+      // No judge reads the explorer's note.
+      expect(agents.tasks.map((task) => task.role)).toEqual(['judge', 'explorer']);
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('claim judge that judges nothing', { timeout: 30_000 }, () => {
   /** The claim judge finishes with no verdict on its first `empty` passes, and then judges as planned. */
   const review = async (empty: number) => {
