@@ -3,6 +3,7 @@
 </p>
 
 <p align="center">
+  <a href="https://www.bugpatrol.ai"><img src="https://img.shields.io/badge/website-bugpatrol.ai-a3e635" alt="Website: bugpatrol.ai"></a>
   <a href="https://www.npmjs.com/package/bugpatrol"><img src="https://img.shields.io/npm/v/bugpatrol?color=a3e635&label=npm" alt="npm version"></a>
   <a href="https://github.com/agent-labs-dev/bugpatrol/actions/workflows/ci.yml"><img src="https://github.com/agent-labs-dev/bugpatrol/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>

@@ -38,6 +38,7 @@ Read https://raw.githubusercontent.com/agent-labs-dev/bugpatrol/main/skills/bugp
 
 ## Documentation
 
+- [Website](https://www.bugpatrol.ai)
 - [README](https://github.com/agent-labs-dev/bugpatrol#readme)
 - [Getting started](https://github.com/agent-labs-dev/bugpatrol/blob/main/docs/getting-started.md)
 - [Configuration](https://github.com/agent-labs-dev/bugpatrol/blob/main/docs/configuration.md)
