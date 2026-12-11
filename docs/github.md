@@ -154,7 +154,7 @@ npx bugpatrol review 123 --dry-run      # write the review to a local file, and 
 
 1. Bugpatrol fetches the pull request and its base branch. It compares the pull request commit with the merge base: the base branch as it was when the pull request left it.
 2. It starts the app from the pull request commit, in its own worktree. The explorer reads the diff, and it tests the screens and the flows that the change can affect. It does not test the rest of the app.
-3. If the explorer reports nothing, the review ends here. If not, Bugpatrol starts the app from the merge base, and the explorer repeats the flow of each report on that build.
+3. If the explorer reports nothing, the review ends here. If not, Bugpatrol starts the app from the merge base, and the explorer repeats the flow of each report on that build. Bugpatrol watches the background setup commands that serve the app. One that exits 0 launched the server and left, as `docker compose up -d` does; one that fails or is killed after it was ready was the server. A report that the explorer made after a server exited shows the dead server, not the change: the judge does not see it, and the review lists it as **Could not compare** with the command that exited. A base build whose server exits while the explorer repeats the flows gives no base screen, and the review says **Base unavailable** with the reason.
 4. The judge compares the two screenshots of each report, and it reads the diff. It gives each report one verdict:
 
    | Verdict | Meaning | In the review |
@@ -299,9 +299,9 @@ Bugpatrol lists the claims at the top of the review, before the problems that th
 
 Bugpatrol tests each claim in three steps:
 
-1. On the pull request build, the explorer finds the flow of each claim and saves it as a claim routine in `.bugpatrol/runs/reviews/pr-<number>/routines/`. The routine holds every step from the start of the app, so it runs on a build that lacks the routines of the patrol.
+1. On the pull request build, the explorer finds the flow of each claim and saves it as a claim routine in `.bugpatrol/runs/reviews/pr-<number>/routines/`. The routine holds every step from the start of the app, so it runs on a build that lacks the routines of the patrol. A claim that the explorer saves, notes or skips after the app's server exited stays `untested`, with the command that exited.
 2. Bugpatrol replays each claim routine on the pull request build and then on the merge base, with no model. Each replay starts from a new driver, and Bugpatrol keeps a screenshot before the first step and after each step. On web, Electron, iOS and Android it also records each replay. Both builds run the same steps.
-3. The judge looks at the last screen of each build and gives each claim a verdict: `proven`, `not-proven`, `partly-proven` or `untested`. A `not-proven` verdict says what Bugpatrol saw.
+3. The judge looks at the last screen of each build and gives each claim a verdict: `proven`, `not-proven`, `partly-proven` or `untested`. A `not-proven` verdict says what Bugpatrol saw. A judge that finishes with no verdict at all judges once more, and a second such pass fails the review with an error rather than post every claim as `untested`.
 
 Each verdict names its evidence, and Bugpatrol sets it from how it tested the claim, never the judge. `explored` means the judge decided. That covers a flow that both builds replayed, where the judge read the two last screens, and a claim that the explorer checked on the pull request build only, because a replay cannot repeat its flow (it hangs on timing, for example). `replay` means code decided from the replay alone: the bug check of an issue repro. `assertion` means an exact check or an output diff decided, and `bench` a benchmark.
 

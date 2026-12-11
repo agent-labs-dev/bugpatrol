@@ -705,6 +705,174 @@ describe('pull request review', { timeout: 30_000 }, () => {
     }
   });
 
+  it('does not judge a report the explorer made after the app server stopped, and holds it back as unclear', async () => {
+    const f = await fixture();
+    try {
+      const config = parseConfig({
+        version: 1,
+        app: {
+          source: 'source',
+          connect: { url: 'fake://home' },
+          setup: [{ run: 'echo $$ > server.pid; echo UP; exec sleep 30', background: true, readyWhen: 'UP' }],
+        },
+        agents: { github: { enabled: true, repo: 'o/r' } },
+      });
+      const { gh, sticky } = fakeGh();
+      const agents = scripted('introduced', 1, 1);
+      const scriptedRuntime = agents.createRuntime();
+      // The server dies partway through the explorer session, before it reports.
+      const runtime: Runtime = {
+        label: 'scripted',
+        async run(task, emit) {
+          if (tool(task, 'report_bug')) {
+            const pid = Number(await readFile(join(f.root, 'server.pid'), 'utf8'));
+            process.kill(pid, 'SIGKILL');
+            await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
+          }
+          return scriptedRuntime.run(task, emit);
+        },
+      };
+      let drivers = 0;
+      const review = await reviewPullRequest(f.root, config, 7, {
+        gh,
+        createRuntime: () => runtime,
+        createDriver: () => {
+          drivers++;
+          return screens();
+        },
+      });
+      expect(review.findings).toMatchObject([
+        {
+          verdict: 'unclear',
+          title: 'Save does nothing 0',
+          reason:
+            "The app's server had stopped when the explorer saw this, so it says nothing about the pull request: " +
+            'the background setup command `echo $$ > server.pid; echo UP; exec sleep 30` exited (signal SIGKILL).',
+        },
+      ]);
+      // Neither the base build nor the judge ran.
+      expect(drivers).toBe(1);
+      expect(agents.tasks.map((task) => task.role)).toEqual(['explorer']);
+      expect(sticky()).toContain('**Comparison incomplete**');
+      expect(sticky()).not.toContain('introduced**');
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+
+  it('judges a report whose evidence the explorer captured before the app server stopped', async () => {
+    const f = await fixture();
+    try {
+      const config = parseConfig({
+        version: 1,
+        app: {
+          source: 'source',
+          connect: { url: 'fake://home' },
+          setup: [{ run: 'echo $$ > server.pid; echo UP; exec sleep 30', background: true, readyWhen: 'UP' }],
+        },
+        agents: { github: { enabled: true, repo: 'o/r' } },
+      });
+      const { gh } = fakeGh();
+      const agents = scripted('introduced', 1, 1);
+      const scriptedRuntime = agents.createRuntime();
+      // The explorer sees the bug, the server dies while it writes the report, and the evidence stays valid.
+      const runtime: Runtime = {
+        label: 'scripted',
+        async run(task, emit) {
+          if (!tool(task, 'report_bug')) return scriptedRuntime.run(task, emit);
+          agents.tasks.push(task);
+          await tool(task, 'open').run({ url: 'fake://settings' });
+          const pid = Number(await readFile(join(f.root, 'server.pid'), 'utf8'));
+          process.kill(pid, 'SIGKILL');
+          await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
+          await tool(task, 'report_bug').run({
+            screen_id: 'unrecorded',
+            title: 'Save does nothing',
+            what_is_wrong: 'The save button does not save.',
+            expected: 'The settings are saved.',
+            severity: 'major',
+          });
+          await tool(task, 'finish').run({ tested: ['The settings screen'], untested: [] });
+          return { stop: 'done', steps: 3, costUsd: 0.5, finished: true };
+        },
+      };
+      const review = await reviewPullRequest(f.root, config, 7, {
+        gh,
+        createRuntime: () => runtime,
+        createDriver: screens,
+      });
+      expect(review.findings).toMatchObject([{ verdict: 'introduced' }]);
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+
+  it('discards base screenshots taken after the base server stopped, even when the capture run then throws', async () => {
+    const f = await fixture({ enabled: false });
+    try {
+      const config = parseConfig({
+        version: 1,
+        app: {
+          source: 'source',
+          connect: { url: 'fake://home' },
+          setup: [{ run: 'echo $$ > server.pid; echo UP; exec sleep 30', background: true, readyWhen: 'UP' }],
+        },
+        agents: { github: { enabled: false, repo: 'o/r' } },
+      });
+      const logs: string[] = [];
+      let judgeImages = -1;
+      const runtime: Runtime = {
+        label: 'scripted',
+        async run(task) {
+          if (tool(task, 'report_bug')) {
+            await tool(task, 'open').run({ url: 'fake://home' });
+            await tool(task, 'report_bug').run({
+              screen_id: 'unrecorded',
+              title: 'Save does nothing',
+              what_is_wrong: 'The save button does not save.',
+              expected: 'The settings are saved.',
+              severity: 'major',
+            });
+            await tool(task, 'finish').run({ tested: ['The settings screen'], untested: [] });
+          } else if (tool(task, 'capture_after')) {
+            process.kill(Number(await readFile(join(f.root, 'server.pid'), 'utf8')), 'SIGKILL');
+            // Wait until the build itself has seen the exit, not only until the process is gone.
+            await vi.waitFor(() =>
+              expect(logs.some((line) => line.startsWith("The app's server stopped:"))).toBe(true),
+            );
+            await tool(task, 'capture_after').run({ target: 1, reached: true, note: 'The page is blank.' });
+            throw new Error('The capture runtime failed after capturing a target');
+          } else {
+            const id = /can_[a-f0-9]+/.exec(task.prompt)![0];
+            const view = await tool(task, 'view_finding').run({ id });
+            judgeImages = view.content.filter((part) => part.type === 'image').length;
+            await tool(task, 'classify').run({
+              id,
+              verdict: 'unclear',
+              title: 'Save does nothing',
+              severity: 'major',
+              reason: 'Cannot compare the builds.',
+            });
+          }
+          return { stop: 'done', steps: 3, costUsd: 0 };
+        },
+      };
+      const review = await reviewPullRequest(f.root, config, 7, {
+        gh: fakeGh().gh,
+        createDriver: () => new FakeDriver({ home: { elements: [] } }),
+        createRuntime: () => runtime,
+        onLog: (line) => logs.push(line),
+        dryRun: true,
+      });
+      // Only the head screenshot is evidence; the base capture was taken after its server stopped.
+      expect(judgeImages).toBe(1);
+      expect(review.findings[0]!.base).toBeUndefined();
+      expect(review.baseError).toContain("The base build's server stopped");
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+
   it('on the same commit, edits its PR comment and tests nothing', async () => {
     const f = await fixture();
     try {
@@ -1969,6 +2137,139 @@ describe('claim check', { timeout: 30_000 }, () => {
       expect(record!.claims?.some((finding) => finding.verdict !== 'untested') ?? false).toBe(false);
       expect(existsSync(join(f.root, '.bugpatrol', 'runs', 'reviews', 'pr-7.md'))).toBe(false);
       expect(agents.tasks.map((task) => task.role)).toEqual(['judge', 'explorer']);
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('claim check on a dead server', { timeout: 30_000 }, () => {
+  it('leaves a claim untested when the explorer checked it after the app server stopped', async () => {
+    const f = await fixture();
+    try {
+      const app = builds(f.root);
+      const config = parseConfig({
+        version: 1,
+        app: {
+          source: 'source',
+          connect: { url: 'fake://home' },
+          setup: [{ run: 'echo $$ > server.pid; echo UP; exec sleep 30', background: true, readyWhen: 'UP' }],
+        },
+        agents: { github: { enabled: false }, review: { claims: true }, fixer: { retest: { prepare: app.prepare } } },
+      });
+      const { gh } = fakeGh({ body: claimsBody('A save shows a toast.') });
+      const reason =
+        "The app's server had stopped when the explorer saw this, so it says nothing about the pull request: " +
+        'the background setup command `echo $$ > server.pid; echo UP; exec sleep 30` exited (signal SIGKILL).';
+      // The server dies before the explorer notes the claim.
+      const agents = claimAgents({ explore: { 'claim-1': 'note' }, verdicts: {} }, async (task) => {
+        process.kill(Number(await readFile(join(f.root, 'server.pid'), 'utf8')), 'SIGKILL');
+        await vi.waitFor(async () => {
+          const said = await tool(task, 'skip_claim').run({ claim: 'claim-1', reason: 'The page is blank.' });
+          expect(said.content[0]).toMatchObject({ text: `${reason} claim-1 stays untested.` });
+        });
+      });
+      const review = await reviewPullRequest(f.root, config, 7, {
+        gh,
+        createRuntime: agents.createRuntime,
+        createDriver: app.createDriver,
+        dryRun: true,
+      });
+      expect(review.claims).toMatchObject([{ claim: { id: 'claim-1' }, verdict: 'untested', reason }]);
+      // No judge reads the explorer's note.
+      expect(agents.tasks.map((task) => task.role)).toEqual(['judge', 'explorer']);
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('claim judge that judges nothing', { timeout: 30_000 }, () => {
+  /** The claim judge finishes with no verdict on its first `empty` passes, and then judges as planned. */
+  const review = async (empty: number) => {
+    const f = await fixture();
+    const app = builds(f.root);
+    const { gh } = fakeGh({ body: claimsBody('The dark mode switch makes the page dark.') });
+    const agents = claimAgents({
+      explore: { 'claim-1': 'flow' },
+      verdicts: { 'claim-1': { verdict: 'proven', reason: 'The pull request build goes dark.' } },
+    });
+    const inner = agents.createRuntime();
+    let passes = 0;
+    const runtime: Runtime = {
+      label: 'scripted',
+      async run(task, emit) {
+        if (tool(task, 'view_claim') && passes++ < empty) {
+          await tool(task, 'finish').run({ summary: 'Done.' });
+          return { stop: 'done', steps: 1, costUsd: 0, summary: 'Done.' };
+        }
+        return inner.run(task, emit);
+      },
+    };
+    const result = reviewPullRequest(f.root, claimConfig(app.prepare), 7, {
+      gh,
+      createRuntime: () => runtime,
+      createDriver: app.createDriver,
+      dryRun: true,
+    });
+    return { f, result, passes: () => passes };
+  };
+
+  it('judges once more after a pass that judged no claim', async () => {
+    const { f, result, passes } = await review(1);
+    try {
+      expect((await result).claims).toMatchObject([{ claim: { id: 'claim-1' }, verdict: 'proven' }]);
+      expect(passes()).toBe(2);
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails the review when two passes judge no claim, rather than publish them as untested', async () => {
+    const { f, result, passes } = await review(2);
+    try {
+      await expect(result).rejects.toThrow('The claim judge judged none of the 1 claim(s) of PR #7 in two passes.');
+      expect(passes()).toBe(2);
+      expect(await f.workspace.readReview(7)).toMatchObject({ status: 'failed' });
+      expect(existsSync(join(f.root, '.bugpatrol', 'runs', 'reviews', 'pr-7.md'))).toBe(false);
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('claim judge that reaches a limit without a verdict', { timeout: 30_000 }, () => {
+  it('leaves the claims untested with the limit as the reason, rather than fail the review', async () => {
+    const f = await fixture();
+    try {
+      const app = builds(f.root);
+      const { gh } = fakeGh({ body: claimsBody('The dark mode switch makes the page dark.') });
+      const agents = claimAgents({ explore: { 'claim-1': 'flow' }, verdicts: {} });
+      const inner = agents.createRuntime();
+      let passes = 0;
+      const runtime: Runtime = {
+        label: 'scripted',
+        async run(task, emit) {
+          if (!tool(task, 'view_claim')) return inner.run(task, emit);
+          passes++;
+          return { stop: 'done', steps: 4, costUsd: 0, summary: 'Out of steps.' };
+        },
+      };
+      const review = await reviewPullRequest(f.root, claimConfig(app.prepare, { enabled: false }, { maxSteps: 9 }), 7, {
+        gh,
+        createRuntime: () => runtime,
+        createDriver: app.createDriver,
+        dryRun: true,
+      });
+      expect(passes).toBe(1);
+      expect(review.claims).toMatchObject([
+        {
+          claim: { id: 'claim-1' },
+          verdict: 'untested',
+          reason:
+            'The claim check reached its limit of 9 model steps (agents.review.maxSteps) before it finished this claim.',
+        },
+      ]);
     } finally {
       await rm(f.root, { recursive: true, force: true });
     }

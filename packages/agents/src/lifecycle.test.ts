@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startFixtureApi } from '@bugpatrol/api-fixture';
 import { appSchema, InfrastructureError } from '@bugpatrol/core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { startApp } from './lifecycle.js';
 import { Vars } from './vars.js';
 
@@ -27,6 +27,62 @@ describe('startApp', () => {
       expect(emitted.some((line) => line.includes('Teardown: ran'))).toBe(true);
       expect(emitted).toContain('Teardown output:\ngoodbye');
       expect(emitted.some((line) => line.includes('failed'))).toBe(true);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('says when the server stopped, and not for a launcher that left after setup or a stop', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'bugpatrol-life-'));
+    const emitted: string[] = [];
+    try {
+      const app = appSchema.parse({
+        setup: [
+          { run: 'echo $$ > server.pid; echo UP; exec sleep 20', background: true, readyWhen: 'UP', timeoutMs: 1000 },
+          // A launcher, as `docker compose up -d`: it says the app is ready and leaves with exit 0 after setup.
+          {
+            run: 'echo $$ > launcher.pid; echo LAUNCHED; sleep 0.3',
+            background: true,
+            readyWhen: 'LAUNCHED',
+            timeoutMs: 1000,
+          },
+        ],
+      });
+      const running = await startApp(app, { root, vars: new Vars(), emit: (line) => emitted.push(line) });
+      const launcher = Number(await readFile(join(root, 'launcher.pid'), 'utf8'));
+      await vi.waitFor(() => expect(() => process.kill(launcher, 0)).toThrow());
+      expect(running.serverDown()).toBeUndefined();
+      const before = new Date().toISOString();
+      process.kill(Number(await readFile(join(root, 'server.pid'), 'utf8')), 'SIGKILL');
+      await vi.waitFor(() => expect(running.serverDown()).toBeDefined());
+      expect(running.serverDown()).toEqual({
+        at: expect.any(String),
+        reason: 'the background setup command `echo $$ > server.pid; echo UP; exec sleep 20` exited (signal SIGKILL)',
+      });
+      expect(running.serverDown()!.at >= before).toBe(true);
+      expect(emitted).toContain(`The app's server stopped: ${running.serverDown()!.reason}`);
+      await running.stop();
+
+      // A server that the run itself stops did not die.
+      const again = await startApp(app, { root, vars: new Vars() });
+      await again.stop();
+      expect(again.serverDown()).toBeUndefined();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('says when a server failed after its readiness, while setup still ran', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'bugpatrol-life-'));
+    try {
+      const app = appSchema.parse({
+        setup: [{ run: 'echo UP; exit 3', background: true, readyWhen: 'UP', timeoutMs: 1000 }, { run: 'sleep 0.3' }],
+      });
+      const running = await startApp(app, { root, vars: new Vars() });
+      await vi.waitFor(() =>
+        expect(running.serverDown()?.reason).toBe('the background setup command `echo UP; exit 3` exited (exit 3)'),
+      );
+      await running.stop();
     } finally {
       await rm(root, { recursive: true, force: true });
     }

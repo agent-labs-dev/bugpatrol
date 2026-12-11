@@ -279,6 +279,8 @@ export type Candidate = {
    * alone, so they are always false.
    */
   blocking?: boolean;
+  /** When the evidence was captured, where that is earlier than the report of it (explorer reports). */
+  observedAt?: string;
   createdAt: string;
 };
 
