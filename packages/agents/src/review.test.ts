@@ -807,6 +807,72 @@ describe('pull request review', { timeout: 30_000 }, () => {
     }
   });
 
+  it('discards base screenshots taken after the base server stopped, even when the capture run then throws', async () => {
+    const f = await fixture({ enabled: false });
+    try {
+      const config = parseConfig({
+        version: 1,
+        app: {
+          source: 'source',
+          connect: { url: 'fake://home' },
+          setup: [{ run: 'echo $$ > server.pid; echo UP; exec sleep 30', background: true, readyWhen: 'UP' }],
+        },
+        agents: { github: { enabled: false, repo: 'o/r' } },
+      });
+      const logs: string[] = [];
+      let judgeImages = -1;
+      const runtime: Runtime = {
+        label: 'scripted',
+        async run(task) {
+          if (tool(task, 'report_bug')) {
+            await tool(task, 'open').run({ url: 'fake://home' });
+            await tool(task, 'report_bug').run({
+              screen_id: 'unrecorded',
+              title: 'Save does nothing',
+              what_is_wrong: 'The save button does not save.',
+              expected: 'The settings are saved.',
+              severity: 'major',
+            });
+            await tool(task, 'finish').run({ tested: ['The settings screen'], untested: [] });
+          } else if (tool(task, 'capture_after')) {
+            process.kill(Number(await readFile(join(f.root, 'server.pid'), 'utf8')), 'SIGKILL');
+            // Wait until the build itself has seen the exit, not only until the process is gone.
+            await vi.waitFor(() =>
+              expect(logs.some((line) => line.startsWith("The app's server stopped:"))).toBe(true),
+            );
+            await tool(task, 'capture_after').run({ target: 1, reached: true, note: 'The page is blank.' });
+            throw new Error('The capture runtime failed after capturing a target');
+          } else {
+            const id = /can_[a-f0-9]+/.exec(task.prompt)![0];
+            const view = await tool(task, 'view_finding').run({ id });
+            judgeImages = view.content.filter((part) => part.type === 'image').length;
+            await tool(task, 'classify').run({
+              id,
+              verdict: 'unclear',
+              title: 'Save does nothing',
+              severity: 'major',
+              reason: 'Cannot compare the builds.',
+            });
+          }
+          return { stop: 'done', steps: 3, costUsd: 0 };
+        },
+      };
+      const review = await reviewPullRequest(f.root, config, 7, {
+        gh: fakeGh().gh,
+        createDriver: () => new FakeDriver({ home: { elements: [] } }),
+        createRuntime: () => runtime,
+        onLog: (line) => logs.push(line),
+        dryRun: true,
+      });
+      // Only the head screenshot is evidence; the base capture was taken after its server stopped.
+      expect(judgeImages).toBe(1);
+      expect(review.findings[0]!.base).toBeUndefined();
+      expect(review.baseError).toContain("The base build's server stopped");
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+
   it('on the same commit, edits its PR comment and tests nothing', async () => {
     const f = await fixture();
     try {

@@ -1064,17 +1064,18 @@ async function captureBase(
         session.emit({ kind: 'session-end', summary: done });
         await session.idle(cost);
         opts.onSession?.();
+        // No capture says when it was taken, so none of them shows the base build once its server stopped, even
+        // when the capture run then threw.
+        const down = serverDown();
+        if (down)
+          failure = {
+            reason: `The base build's server stopped while Bugpatrol repeated the flows: ${down.reason}`,
+            all: true,
+          };
       }
-      // No capture says when it was taken, so none of them shows the base build once its server stopped.
-      const down = serverDown();
-      if (down)
-        failure = {
-          reason: `The base build's server stopped while Bugpatrol repeated the flows: ${down.reason}`,
-          all: true,
-        };
     });
   } catch (error) {
-    failure = { reason: `The base build did not run: ${String(error).split('\n')[0]}`, all: false };
+    failure ??= { reason: `The base build did not run: ${String(error).split('\n')[0]}`, all: false };
   }
   if (failure) {
     ctx.log(failure.reason);
