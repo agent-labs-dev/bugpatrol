@@ -15,6 +15,11 @@ const schema = (properties: Record<string, unknown> = {}, required: string[] = [
 });
 const string = { type: 'string' };
 const response = (value: string) => ({ content: [{ type: 'text' as const, text: value }] });
+const SAFE_API_READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+function isSafeApiRead(step: RoutineStep | undefined): boolean {
+  return step?.kind === 'request' && SAFE_API_READ_METHODS.has(step.method.toUpperCase());
+}
 
 /**
  * A flow to repeat: `steps` follow the routine. `reported` is what the issue
@@ -122,7 +127,7 @@ export async function captureTargets(
     {
       name: 'replay_issue_steps',
       description:
-        'Replay the target steps after the routine. If an API read fails while an asynchronous prerequisite is incomplete, wait for completion and retry with resume=true to repeat that read and the remaining steps without resubmitting earlier writes.',
+        'Replay the target steps after the routine. On an API target, if a read fails while an asynchronous prerequisite is incomplete, or if the final safe read succeeds before an asynchronous task finishes, wait and call again with resume=true to repeat from that read without resubmitting earlier writes.',
       inputSchema: schema({ ...targetSchema, resume: { type: 'boolean' } }, ['target']),
       async run(input) {
         const target = selected(input);
@@ -132,7 +137,7 @@ export async function captureTargets(
         if (input.resume === true) {
           if (!api || resumePoint?.target !== target || resumePoint.controlVersion !== driver.controlVersion)
             return {
-              ...response('No current failed API read to resume for this target. Replay its flow first.'),
+              ...response('No current resumable API read for this target. Replay its flow first.'),
               isError: true,
             };
           start = resumePoint.index;
@@ -142,8 +147,7 @@ export async function captureTargets(
         if (!result.ok) {
           const index = start + (result.failedStep ?? 0);
           const failed = target.steps[index];
-          if (api && failed?.kind === 'request' && ['GET', 'HEAD', 'OPTIONS'].includes(failed.method))
-            resumePoint = { target, index, controlVersion: driver.controlVersion };
+          if (api && isSafeApiRead(failed)) resumePoint = { target, index, controlVersion: driver.controlVersion };
           return {
             ...response(
               `Issue steps failed at ${index}: ${result.error}${resumePoint ? '. After the prerequisite completes, use resume=true to retry this read without repeating earlier requests.' : ''}`,
@@ -152,9 +156,17 @@ export async function captureTargets(
           };
         }
         await driver.settle();
+        const lastIndex = target.steps.length - 1;
+        const refreshIndex = api && isSafeApiRead(target.steps[lastIndex]) ? lastIndex : undefined;
+        if (refreshIndex !== undefined)
+          resumePoint = { target, index: refreshIndex, controlVersion: driver.controlVersion };
         const observation = await driver.observe();
         const file = await session.capture(observation, `retest-steps-${input.target}`);
         const { capture } = observation;
+        const refreshHint =
+          refreshIndex !== undefined
+            ? ' If this response is still in progress, wait and call replay_issue_steps with resume=true to refresh the final read without repeating earlier requests.'
+            : '';
         return {
           content: [
             capture.kind === 'image'
@@ -170,7 +182,7 @@ export async function captureTargets(
             {
               type: 'text',
               text: session.vars.redact(
-                `Replayed issue steps. Elements: ${observation.elements.map((item) => `[${item.ref}] ${item.role} ${item.name}`).join('; ')}`,
+                `Replayed issue steps. Elements: ${observation.elements.map((item) => `[${item.ref}] ${item.role} ${item.name}`).join('; ')}${refreshHint}`,
               ) as string,
             },
           ],

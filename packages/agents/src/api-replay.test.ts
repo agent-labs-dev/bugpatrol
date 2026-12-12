@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -233,6 +233,189 @@ it('resumes a required asynchronous capture without resubmitting the successful 
     expect(submissions).toBe(1);
     expect(target.capture.reached).toBe(true);
     expect(vars.resolve('{{RESPONSE_TASK}}')).toBe('task-1');
+  } finally {
+    await driver.close();
+    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('refreshes a successful trailing safe API read with resume=true without resubmitting earlier writes', async () => {
+  let submissions = 0;
+  let reads = 0;
+  let status: 'running' | 'completed' = 'running';
+  const server = createServer((request, response) => {
+    response.setHeader('Content-Type', 'application/json');
+    if (request.method === 'POST' && request.url === '/items') {
+      submissions++;
+      response.statusCode = 202;
+      response.end(JSON.stringify({ id: 'task-42' }));
+    } else if (request.method === 'GET' && request.url === '/items/task-42') {
+      reads++;
+      response.end(JSON.stringify({ id: 'task-42', status }));
+    } else {
+      response.statusCode = 404;
+      response.end(JSON.stringify({ error: 'not found' }));
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected TCP server');
+  const url = `http://127.0.0.1:${address.port}`;
+  const root = await mkdtemp(join(tmpdir(), 'bugpatrol-refresh-read-'));
+  const vars = new Vars();
+  const driver = new ApiDriver({
+    url,
+    credentials: { self: {} },
+    policy: requestPolicy(buildContract(await loadSpec({ file: fixtureSpecPath }), {}), {
+      url,
+      methods: ['GET', 'POST'],
+      deny: [],
+      disposable: false,
+    }),
+    pacer: new Pacer({ perMinute: 60_000 }),
+    timeoutMs: 1000,
+    redact: (value) => value,
+  });
+  try {
+    const record = await new Workspace(root).startSession('explorer');
+    const session = new AgentSession(
+      root,
+      parseConfig({ version: 1, app: { platform: 'api', connect: { url } } }),
+      vars,
+      record.id,
+      'explorer',
+      driver,
+    );
+    const target: CaptureTarget = {
+      capture: {},
+      steps: [
+        {
+          kind: 'request',
+          method: 'POST',
+          url: '/items',
+          body: '{"name":"task"}',
+          capture: { RESPONSE_TASK: '/id' },
+        },
+        { kind: 'request', method: 'GET', url: '/items/{{RESPONSE_TASK}}' },
+      ],
+    };
+    const texts: string[] = [];
+    await captureTargets(
+      session,
+      {
+        label: 'scripted',
+        async run(task) {
+          const call = (name: string, input: Record<string, unknown>) =>
+            task.tools.find((tool) => tool.name === name)!.run(input);
+          const first = await call('replay_issue_steps', { target: 1 });
+          expect(first.isError).not.toBe(true);
+          texts.push(first.content.map((part) => (part.type === 'text' ? part.text : '')).join('\n'));
+
+          // Refresh while still running: repeats only the final GET, keeping the resume point active.
+          const second = await call('replay_issue_steps', { target: 1, resume: true });
+          expect(second.isError).not.toBe(true);
+          texts.push(second.content.map((part) => (part.type === 'text' ? part.text : '')).join('\n'));
+
+          // Once the worker completes, a second refresh returns the completed response.
+          status = 'completed';
+          const third = await call('replay_issue_steps', { target: 1, resume: true });
+          expect(third.isError).not.toBe(true);
+          texts.push(third.content.map((part) => (part.type === 'text' ? part.text : '')).join('\n'));
+
+          await call('capture_after', { target: 1, reached: true, note: 'Refreshed final read after completion' });
+          await call('finish_retest', { summary: 'Finished' });
+          return { stop: 'done', steps: 5, costUsd: 0 };
+        },
+      },
+      [target],
+      { system: '', prompt: '', replay: { windowMs: 200 } },
+    );
+    expect(submissions).toBe(1);
+    expect(reads).toBe(3);
+    expect(texts[0]).toContain('"status": "running"');
+    expect(texts[0]).toContain('resume=true');
+    expect(texts[1]).toContain('"status": "running"');
+    expect(texts[2]).toContain('"status": "completed"');
+    expect(target.capture.reached).toBe(true);
+    expect(target.capture.after).toBeDefined();
+    const savedAfter = JSON.parse(await readFile(join(root, target.capture.after!), 'utf8')) as {
+      response: { body: string };
+    };
+    expect(savedAfter.response.body).toContain('"status": "completed"');
+  } finally {
+    await driver.close();
+    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('refuses resume=true after a successful API flow ending in a write', async () => {
+  let submissions = 0;
+  const server = createServer((request, response) => {
+    response.setHeader('Content-Type', 'application/json');
+    if (request.method === 'POST' && request.url === '/items') {
+      submissions++;
+      response.statusCode = 201;
+      response.end(JSON.stringify({ id: `item-${submissions}` }));
+    } else {
+      response.statusCode = 404;
+      response.end(JSON.stringify({ error: 'not found' }));
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected TCP server');
+  const url = `http://127.0.0.1:${address.port}`;
+  const root = await mkdtemp(join(tmpdir(), 'bugpatrol-no-refresh-write-'));
+  const driver = new ApiDriver({
+    url,
+    credentials: { self: {} },
+    policy: requestPolicy(buildContract(await loadSpec({ file: fixtureSpecPath }), {}), {
+      url,
+      methods: ['GET', 'POST'],
+      deny: [],
+      disposable: false,
+    }),
+    pacer: new Pacer({ perMinute: 60_000 }),
+    timeoutMs: 1000,
+    redact: (value) => value,
+  });
+  try {
+    const record = await new Workspace(root).startSession('explorer');
+    const session = new AgentSession(
+      root,
+      parseConfig({ version: 1, app: { platform: 'api', connect: { url } } }),
+      new Vars(),
+      record.id,
+      'explorer',
+      driver,
+    );
+    const target: CaptureTarget = {
+      capture: {},
+      steps: [{ kind: 'request', method: 'POST', url: '/items', body: '{"name":"write"}' }],
+    };
+    let resumedError = false;
+    await captureTargets(
+      session,
+      {
+        label: 'scripted',
+        async run(task) {
+          const call = (name: string, input: Record<string, unknown>) =>
+            task.tools.find((tool) => tool.name === name)!.run(input);
+          expect((await call('replay_issue_steps', { target: 1 })).isError).not.toBe(true);
+          const retry = await call('replay_issue_steps', { target: 1, resume: true });
+          resumedError = retry.isError === true;
+          await call('capture_after', { target: 1, reached: true, note: 'Write completed once' });
+          await call('finish_retest', { summary: 'Finished' });
+          return { stop: 'done', steps: 4, costUsd: 0 };
+        },
+      },
+      [target],
+      { system: '', prompt: '', replay: { windowMs: 200 } },
+    );
+    expect(resumedError).toBe(true);
+    expect(submissions).toBe(1);
   } finally {
     await driver.close();
     await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
