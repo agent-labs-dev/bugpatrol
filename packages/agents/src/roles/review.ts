@@ -1563,8 +1563,11 @@ async function runReview(ctx: ReviewContext): Promise<PrReview> {
       // With no report there is nothing to compare, so the base build does not start.
       if (candidates.length) {
         // Evidence captured after the app's server stopped shows the dead server, not the change, so it is
-        // neither compared nor judged. The capture time decides, not the time the explorer reported it.
-        const live = candidates.filter((candidate) => !down || (candidate.observedAt ?? candidate.createdAt) < down.at);
+        // neither compared nor judged. The capture time decides, not the time the explorer reported it. `down.at` is
+        // when the exit was seen, never before the death, so a capture in the same millisecond was of a live server.
+        const live = candidates.filter(
+          (candidate) => !down || (candidate.observedAt ?? candidate.createdAt) <= down.at,
+        );
         const targets = live.length ? await captureBase(ctx, review, guide, live) : [];
         const judged = live.length ? await judgeFindings(ctx, review, live, targets) : [];
         review.findings = candidates.map(
