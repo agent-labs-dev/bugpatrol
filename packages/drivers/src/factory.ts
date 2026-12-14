@@ -132,6 +132,9 @@ export function createDriver(
       allowedOrigins: connect.allowedOrigins.map(vars),
       readOnly,
       loadTimeoutMs: connect.loadTimeoutMs,
+      cookies: Object.fromEntries(Object.entries(connect.cookies).map(([name, value]) => [name, vars(value)])),
+      storageState: connect.storageState ? vars(connect.storageState) : undefined,
+      acceptSelfSignedCertificate: connect.acceptSelfSignedCertificate,
     });
   }
   if (platform === 'electron') {
