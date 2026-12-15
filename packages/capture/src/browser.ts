@@ -69,18 +69,30 @@ export async function openSession(
  * Blocked requests are REPORTED, never silently dropped.
  */
 async function blockThirdParty(context: BrowserContext, appUrl: string): Promise<void> {
+  const blocked = new Set<string>();
+  blockedUrls.set(context, blocked);
   await context.route('**/*', async (route) => {
     if (isFirstParty(route.request().url(), appUrl)) {
       await route.continue();
       return;
     }
+    blocked.add(route.request().url());
     await route.abort('blockedbyclient');
   });
 }
 
+const blockedUrls = new WeakMap<BrowserContext, Set<string>>();
+
+/** Whether the gate blocked a request for this URL in this context. Playwright routes only a redirect's first URL, so a redirect's target is never blocked. */
+export function blockedByGate(context: BrowserContext, url: string): boolean {
+  return blockedUrls.get(context)?.has(url) ?? false;
+}
+
 /** Whether the gate lets a request through when it blocks third-party requests. */
 export function isFirstParty(url: string, appUrl: string): boolean {
-  return url.startsWith(new URL(appUrl).origin) || url.startsWith('data:') || url.startsWith('blob:');
+  const { protocol, origin } = new URL(url);
+  // A blob URL's origin is its creator's, so the origin check covers it; a data URL carries its content.
+  return protocol === 'data:' || origin === new URL(appUrl).origin;
 }
 
 export async function auditFonts(page: Page): Promise<FontAudit> {

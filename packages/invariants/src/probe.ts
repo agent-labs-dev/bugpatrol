@@ -100,6 +100,20 @@ export const PROBE_SOURCE = String.raw`
     return false;
   }
 
+  // An inline control whose block also holds text of its own, outside any control: a link in a sentence, however
+  // deeply the link is wrapped in inline elements.
+  function inText(el, style) {
+    if (style.display !== 'inline') return false;
+    let block = el.parentElement;
+    while (block && getComputedStyle(block).display === 'inline') block = block.parentElement;
+    if (!block) return false;
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.textContent.trim().length > 0 && !node.parentElement.closest(INTERACTIVE)) return true;
+    }
+    return false;
+  }
+
   function hasText(el) {
     for (const child of el.childNodes) {
       if (child.nodeType === 3 && child.textContent.trim().length > 0) return true;
@@ -165,10 +179,7 @@ export const PROBE_SOURCE = String.raw`
       visible,
       rendered,
       interactive,
-      inText:
-        interactive &&
-        style.display === 'inline' &&
-        [...(el.parentElement?.childNodes ?? [])].some((n) => n.nodeType === 3 && n.textContent.trim().length > 0),
+      inText: interactive && inText(el, style),
       zIndex: Number(style.zIndex) || 0,
       hitSelector,
       color: background ? effectiveColor(el, background) : style.color,
