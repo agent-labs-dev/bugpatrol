@@ -126,6 +126,7 @@ export const PROBE_SOURCE = String.raw`
     seen.add(el);
 
     const rect = el.getBoundingClientRect();
+    const lineBoxes = [...el.getClientRects()];
     const visible =
       style.visibility !== 'hidden' &&
       style.display !== 'none' &&
@@ -160,9 +161,14 @@ export const PROBE_SOURCE = String.raw`
     elements.push({
       selector: selectorFor(el),
       box: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+      lineBoxes: lineBoxes.length > 1 ? lineBoxes.map((r) => ({ x: r.x, y: r.y, width: r.width, height: r.height })) : undefined,
       visible,
       rendered,
       interactive,
+      inText:
+        interactive &&
+        style.display === 'inline' &&
+        [...(el.parentElement?.childNodes ?? [])].some((n) => n.nodeType === 3 && n.textContent.trim().length > 0),
       zIndex: Number(style.zIndex) || 0,
       hitSelector,
       color: background ? effectiveColor(el, background) : style.color,
@@ -285,6 +291,7 @@ export const PROBE_SOURCE = String.raw`
     naturalHeight: img.naturalHeight,
     complete: img.complete,
     alt: img.alt,
+    src: img.currentSrc || img.src,
   }));
 
   return {

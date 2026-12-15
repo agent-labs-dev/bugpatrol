@@ -6,7 +6,7 @@ import {
   DETERMINISTIC_CHROMIUM_ARGS,
   FONT_AUDIT_SOURCE,
   type FontAudit,
-  STABILITY_STYLESHEET,
+  STABILITY_SCRIPT,
 } from './determinism.js';
 
 export type CaptureSession = {
@@ -41,15 +41,13 @@ export async function openSession(
   });
 
   await context.addInitScript(buildFreezeScript(config.determinism));
+  await context.addInitScript(STABILITY_SCRIPT);
 
   if (config.determinism.blockThirdPartyRequests) {
     await blockThirdParty(context, requireRun(config).url);
   }
 
   const page = await context.newPage();
-  await page.addStyleTag({ content: STABILITY_STYLESHEET }).catch(() => {
-    // The page may not be loaded yet; the stylesheet is re-applied per capture.
-  });
 
   return {
     browser,
@@ -71,15 +69,18 @@ export async function openSession(
  * Blocked requests are REPORTED, never silently dropped.
  */
 async function blockThirdParty(context: BrowserContext, appUrl: string): Promise<void> {
-  const origin = new URL(appUrl).origin;
   await context.route('**/*', async (route) => {
-    const url = route.request().url();
-    if (url.startsWith(origin) || url.startsWith('data:') || url.startsWith('blob:')) {
+    if (isFirstParty(route.request().url(), appUrl)) {
       await route.continue();
       return;
     }
     await route.abort('blockedbyclient');
   });
+}
+
+/** Whether the gate lets a request through when it blocks third-party requests. */
+export function isFirstParty(url: string, appUrl: string): boolean {
+  return url.startsWith(new URL(appUrl).origin) || url.startsWith('data:') || url.startsWith('blob:');
 }
 
 export async function auditFonts(page: Page): Promise<FontAudit> {
