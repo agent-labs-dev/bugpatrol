@@ -230,7 +230,8 @@ app:
   connect:
     url: https://localhost:8443
     acceptSelfSignedCertificate: true
-    cookies: { __Host-session: ${SESSION} }
+    cookies:
+      __Host-session: ${SESSION}
 ```
 
 A web `url` with a query, such as `/test/login?token=${TOKEN}`, is taken as a sign-in hand-off: its page stores the session and then sends the app on by itself. Bugpatrol waits up to 15 seconds for the page to leave that URL before anything acts, because an action that loads a page first, such as the `open` that starts many routines, cuts the sign-in short. A URL with a query that never moves on costs that wait once per session.
