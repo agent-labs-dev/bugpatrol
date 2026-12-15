@@ -100,18 +100,23 @@ export const PROBE_SOURCE = String.raw`
     return false;
   }
 
-  // An inline control whose block also holds text of its own, outside any control: a link in a sentence, however
-  // deeply the link is wrapped in inline elements.
+  // An inline control that shares its run of text with words outside any control: a link in a sentence, however
+  // deeply it is wrapped in inline elements. Only the block's own inline content counts, so a paragraph beside the
+  // link, a control's label or text that is not rendered does not make a standalone link part of a sentence.
   function inText(el, style) {
     if (style.display !== 'inline') return false;
     let block = el.parentElement;
     while (block && getComputedStyle(block).display === 'inline') block = block.parentElement;
     if (!block) return false;
-    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (node.textContent.trim().length > 0 && !node.parentElement.closest(INTERACTIVE)) return true;
-    }
-    return false;
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (node.nodeType === 3) return node.textContent.trim().length > 0 ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+        return getComputedStyle(node).display === 'inline' && !node.matches(INTERACTIVE)
+          ? NodeFilter.FILTER_SKIP
+          : NodeFilter.FILTER_REJECT;
+      },
+    });
+    return walker.nextNode() !== null;
   }
 
   function hasText(el) {
