@@ -1,6 +1,6 @@
 {
   "name": "bugpatrol",
-  "version": "0.1.0",
+  "version": "0.4.12",
   "description": "AI agents that explore your app, find bugs, and fix them.",
   "homepage": "https://www.bugpatrol.ai",
   "bugs": {

@@ -1,6 +1,6 @@
 {
   "name": "bughunters",
-  "version": "0.1.0",
+  "version": "0.4.12",
   "description": "The earlier name of Bugpatrol. It installs and runs the same version of bugpatrol.",
   "homepage": "https://www.bugpatrol.ai",
   "bugs": {
@@ -35,6 +35,6 @@
     "access": "public"
   },
   "dependencies": {
-    "bugpatrol": "workspace:*"
+    "bugpatrol": "0.4.12"
   }
 }
