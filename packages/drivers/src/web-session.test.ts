@@ -41,6 +41,18 @@ describe('a session the browser starts with', () => {
     expect((await driver.observe()).title).toBe('signed in');
   });
 
+  it('scopes connect.cookies to the origin, not the connect URL path', { timeout: 30_000 }, async () => {
+    const url = await listen(
+      createHttpServer((request, response) => {
+        if (request.url === '/') return response.end(page(request));
+        response.writeHead(302, { location: '/' }).end();
+      }),
+    );
+    driver = new WebDriver({ url: `${url}deep/login`, viewport, cookies: { session: 'abc' } });
+    await driver.connect();
+    expect((await driver.observe()).title).toBe('signed in');
+  });
+
   it('is signed out without them', { timeout: 30_000 }, async () => {
     const url = await listen(createHttpServer((request, response) => response.end(page(request))));
     driver = new WebDriver({ url, viewport });

@@ -121,7 +121,7 @@ export class WebDriver implements Driver {
     this.home = new URL(this.options.url);
     const cookies = Object.entries(this.options.cookies ?? {});
     if (cookies.length) {
-      await this.context.addCookies(cookies.map(([name, value]) => ({ name, value, url: this.home!.href })));
+      await this.context.addCookies(cookies.map(([name, value]) => ({ name, value, url: this.home!.origin })));
     }
     this.page = await this.context.newPage();
     this.watch(this.page);
