@@ -13,6 +13,10 @@ export function isOpencode(program: string): boolean {
   return basename(program) === 'opencode';
 }
 
+export function isCodex(program: string): boolean {
+  return basename(program) === 'codex';
+}
+
 export function onPath(program: string, env: NodeJS.ProcessEnv = process.env): boolean {
   const candidates = program.includes('/')
     ? [program]
