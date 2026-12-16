@@ -219,6 +219,18 @@ describe('CLI token usage', () => {
     });
   });
 
+  it('ignores a transient codex retry error after the turn completes', () => {
+    const out = [
+      '{"type":"error","message":"Reconnecting... 1/2"}',
+      '{"type":"item.completed","item":{"id":"i0","type":"agent_message","text":"Done."}}',
+      '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}',
+    ].join('\n');
+    expect(parseCliOutput(out, 'codex')).toEqual({
+      text: 'Done.',
+      tokens: { input: 10, output: 2 },
+    });
+  });
+
   it.skipIf(!canListen)('surfaces a codex error event as the run error', async () => {
     const root = await mkdtemp(join(tmpdir(), 'bugpatrol-codex-error-'));
     const path = process.env.PATH;

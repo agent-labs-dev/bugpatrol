@@ -167,7 +167,12 @@ export function parseCliOutput(stdout: string, flavor: CliFlavor): Parsed {
         const event = JSON.parse(line) as CodexEvent;
         events++;
         if (event.type === 'result') results.push(event);
-        if (event.type === 'turn.completed') tokens = addUsage(tokens, usageFrom(event.usage));
+        if (event.type === 'turn.completed') {
+          tokens = addUsage(tokens, usageFrom(event.usage));
+          // Codex emits `error` for retried connection failures too; a completed
+          // turn means those errors were transient.
+          errors.length = 0;
+        }
         if (flavor === 'codex' && (event.type === 'error' || event.type === 'turn.failed')) {
           const message = event.message ?? event.error?.message;
           if (message && !errors.includes(message)) errors.push(message);
