@@ -322,6 +322,7 @@ export async function runPatrol(options: PatrolOptions): Promise<PatrolResult> {
             resolve(root, config.app.source),
             app.contract,
             app.writes,
+            root,
           );
           await driver.connect();
           let explorerId: string | undefined;

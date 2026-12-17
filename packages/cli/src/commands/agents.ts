@@ -417,6 +417,7 @@ export async function runAgentCommand(
       resolve(root, config.app.source),
       app.contract,
       app.writes,
+      root,
     );
     await driver.connect();
     if (driver.viewerUrl) {
