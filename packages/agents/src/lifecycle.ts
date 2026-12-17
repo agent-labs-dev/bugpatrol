@@ -3,10 +3,7 @@ import { resolve } from 'node:path';
 import { type Contract, loadContract } from '@bugpatrol/contract';
 import { type AppCommand, type AppConfig, ConfigError, InfrastructureError } from '@bugpatrol/core';
 import { type ReadOnlyProxy, readOnlyOptions, startReadOnlyProxy, WriteLog } from '@bugpatrol/drivers';
-import type { Vars } from './vars.js';
-
-/** A secret capture shorter than this also matches ordinary numbers and words of the app's output. */
-const SHORT_SECRET = 6;
+import { SHORT_SECRET, type Vars } from './vars.js';
 
 type Options = {
   root: string;
