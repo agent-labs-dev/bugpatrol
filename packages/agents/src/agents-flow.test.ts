@@ -713,6 +713,28 @@ describe('explorer, replay, and judge', () => {
     }
   });
 
+  it('refuses a wait-only save without overwriting a routine when the anchor has a deep dependency chain', async () => {
+    const f = await fixture();
+    try {
+      const tools = explorerTools(f.session);
+      for (const id of ['valuable', 'a', 'b', 'c']) {
+        expect((await run(tools, 'press', { key: id })).isError).toBeFalsy();
+        expect((await run(tools, 'save_routine', { id, description: id })).isError).toBeFalsy();
+        if (id === 'valuable') f.session.startFlow();
+      }
+      expect((await run(tools, 'run_routine', { id: 'c' })).isError).toBeFalsy();
+      const before = await f.workspace.readRoutine('valuable');
+      const anchor = f.session.anchor;
+      await run(tools, 'wait', { seconds: 0 });
+      const result = await run(tools, 'save_routine', { id: 'valuable', description: 'Only waited' });
+      expect(result.isError).toBe(true);
+      expect(await f.workspace.readRoutine('valuable')).toEqual(before);
+      expect(f.session.anchor).toEqual(anchor);
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+
   it('preserves a recorded screen routine when record_screen runs right after replaying it', async () => {
     const f = await fixture();
     try {

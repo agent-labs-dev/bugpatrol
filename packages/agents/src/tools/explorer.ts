@@ -423,6 +423,20 @@ async function saveRoutine(
   const now = new Date().toISOString();
   const trail = session.trail.slice(session.anchor.index);
   const sliced = trail.map((step) => (assertions.has(step) ? { ...step, assert: assertions.get(step) } : step));
+  const compactedSlice = compactSteps(sliced);
+  if (options.requireSteps && compactedSlice.length === 0) {
+    if (session.anchor.routineId === id) {
+      return {
+        refused: `nothing recorded since replaying ${id}; the routine was replayed, not walked, so ${id} was left unchanged.`,
+      };
+    }
+    if (session.anchor.routineId) {
+      return {
+        refused: `nothing recorded since ${session.anchor.routineId}; walk the steps before calling save_routine.`,
+      };
+    }
+    return { refused: 'no actions recorded since the last anchor; walk the steps before calling save_routine.' };
+  }
   let steps = sliced;
   let requires = session.anchor.routineId && session.anchor.routineId !== id ? [session.anchor.routineId] : [];
   const chain: Routine[] = [];
@@ -441,23 +455,13 @@ async function saveRoutine(
     steps = [...chain.slice(1).flatMap((routine) => routine.steps), ...steps];
   }
   const compacted = compactSteps(steps);
-  if (options.requireSteps && (trail.length === 0 || compacted.length === 0)) {
-    if (session.anchor.routineId === id) {
-      return {
-        refused: `nothing recorded since replaying ${id}; the routine was replayed, not walked, so ${id} was left unchanged.`,
-      };
-    }
-    if (session.anchor.routineId) {
-      return {
-        refused: `nothing recorded since ${session.anchor.routineId}; walk the steps before calling save_routine.`,
-      };
-    }
+  if (options.requireSteps && compacted.length === 0) {
     return { refused: 'no actions recorded since the last anchor; walk the steps before calling save_routine.' };
   }
   const replaces = session.anchor.routineId === id;
   const preservePrior =
     replaces &&
-    trail.length === 0 &&
+    compactedSlice.length === 0 &&
     prior !== undefined &&
     (prior.steps.length > 0 || (prior.requires?.length ?? 0) > 0);
   const savedSteps = preservePrior ? prior.steps : compacted;
