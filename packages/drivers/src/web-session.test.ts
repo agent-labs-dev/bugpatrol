@@ -3,14 +3,14 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { createServer as createHttpServer, type Server } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebDriver } from './web.js';
 
-let server: Server | undefined;
+let servers: Server[] = [];
 let driver: WebDriver | undefined;
-let dir: string | undefined;
+let dirs: string[] = [];
 
 const viewport = { width: 640, height: 400 };
 
@@ -19,18 +19,22 @@ function page(request: { headers: { cookie?: string } }): string {
   return `<title>${request.headers.cookie?.includes('session=abc') ? 'signed in' : 'signed out'}</title>`;
 }
 
-async function listen(app: Server, scheme: 'http' | 'https' = 'http'): Promise<string> {
-  server = app;
-  await new Promise<void>((done) => app.listen(0, '127.0.0.1', done));
-  return `${scheme}://127.0.0.1:${(app.address() as AddressInfo).port}/`;
+async function listen(app: Server, scheme: 'http' | 'https' = 'http', host = '127.0.0.1'): Promise<string> {
+  servers.push(app);
+  await new Promise<void>((done) => app.listen(0, host, done));
+  return `${scheme}://${host}:${(app.address() as AddressInfo).port}/`;
 }
 
 afterEach(async () => {
   await driver?.close();
-  server?.closeAllConnections();
-  await new Promise((done) => (server ? server.close(done) : done(undefined)));
-  if (dir) rmSync(dir, { recursive: true, force: true });
-  driver = server = dir = undefined;
+  for (const s of servers) {
+    s.closeAllConnections();
+    await new Promise((done) => s.close(done));
+  }
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  driver = undefined;
+  servers = [];
+  dirs = [];
 });
 
 describe('a session the browser starts with', () => {
@@ -62,7 +66,8 @@ describe('a session the browser starts with', () => {
 
   it('starts from a storage state file', { timeout: 30_000 }, async () => {
     const url = await listen(createHttpServer((request, response) => response.end(page(request))));
-    dir = mkdtempSync(join(tmpdir(), 'bugpatrol-state-'));
+    const dir = mkdtempSync(join(tmpdir(), 'bugpatrol-state-'));
+    dirs.push(dir);
     const storageState = join(dir, 'state.json');
     writeFileSync(
       storageState,
@@ -89,8 +94,9 @@ describe('a session the browser starts with', () => {
 });
 
 describe('a self-signed certificate', () => {
-  function selfSigned(): { key: string; cert: string } {
-    dir = mkdtempSync(join(tmpdir(), 'bugpatrol-cert-'));
+  function selfSigned(san?: string): { key: string; cert: string } {
+    const dir = mkdtempSync(join(tmpdir(), 'bugpatrol-cert-'));
+    dirs.push(dir);
     mkdirSync(dir, { recursive: true });
     const key = join(dir, 'key.pem');
     const cert = join(dir, 'cert.pem');
@@ -110,6 +116,7 @@ describe('a self-signed certificate', () => {
         '1',
         '-subj',
         '/CN=localhost',
+        ...(san ? ['-addext', `subjectAltName=${san}`] : []),
       ],
       {
         stdio: 'ignore',
@@ -135,5 +142,38 @@ describe('a self-signed certificate', () => {
     driver = new WebDriver({ url, viewport, acceptSelfSignedCertificate: true });
     await driver.connect();
     expect((await driver.observe()).title).toBe('App');
+  });
+
+  it('still blocks a non-loopback resource with an untrusted certificate', { timeout: 30_000 }, async () => {
+    const nonLoopback = Object.values(networkInterfaces())
+      .flat()
+      .find((iface) => iface && iface.family === 'IPv4' && !iface.internal)?.address;
+    expect(nonLoopback).toBeDefined();
+    let remoteServed = 0;
+    const remoteUrl = await listen(
+      createHttpsServer(selfSigned(`IP:${nonLoopback}`), (_request, response) => {
+        remoteServed += 1;
+        response.writeHead(200, { 'content-type': 'application/javascript', 'access-control-allow-origin': '*' });
+        response.end("document.title = 'injected';");
+      }),
+      'https',
+      nonLoopback,
+    );
+    const url = await listen(
+      createHttpsServer(selfSigned(), (_request, response) =>
+        response.end(
+          `<title>App</title><script src="${remoteUrl}remote.js"></script><script>const r = new XMLHttpRequest(); r.open('GET', ${JSON.stringify(`${remoteUrl}api`)}, false); try { r.send(); } catch {}</script>`,
+        ),
+      ),
+      'https',
+    );
+    driver = new WebDriver({ url, viewport, acceptSelfSignedCertificate: true });
+    await driver.connect();
+    const obs = await driver.observe();
+    expect(obs.title).toBe('App');
+    expect(remoteServed).toBe(0);
+    expect(obs.networkErrors?.some((entry) => entry.includes(`${remoteUrl}api`) && entry.includes('ERR_CERT'))).toBe(
+      true,
+    );
   });
 });

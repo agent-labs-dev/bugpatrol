@@ -104,7 +104,13 @@ export class WebDriver implements Driver {
     const headless = this.options.headless ?? true;
     // A headless browser draws nothing a patrol needs a GPU for, and on some
     // hosts the GPU process fails to start and every new page then hangs.
-    this.browser = await chromium.launch({ headless, args: headless ? ['--disable-gpu'] : [] });
+    // Self-signed certs are allowed only on loopback hosts via --allow-insecure-localhost
+    // instead of context-wide ignoreHTTPSErrors, so remote HTTPS resources keep TLS verification.
+    const args = [
+      ...(headless ? ['--disable-gpu'] : []),
+      ...(this.options.acceptSelfSignedCertificate ? ['--allow-insecure-localhost'] : []),
+    ];
+    this.browser = await chromium.launch({ headless, args });
     const { readOnly } = this.options;
     const { deviceScaleFactor, ...viewport } = this.options.viewport;
     this.context = await this.browser.newContext({
@@ -112,7 +118,6 @@ export class WebDriver implements Driver {
       deviceScaleFactor,
       reducedMotion: 'reduce',
       ...(this.options.storageState ? { storageState: this.options.storageState } : {}),
-      ...(this.options.acceptSelfSignedCertificate ? { ignoreHTTPSErrors: true } : {}),
       // A service worker's own requests bypass the routes that hold back writes.
       ...(readOnly ? { serviceWorkers: 'block' as const } : {}),
     });
