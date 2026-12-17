@@ -795,7 +795,9 @@ export const bugpatrolConfigSchema = z
     }
     if (config.app.connect.acceptSelfSignedCertificate) {
       const origins = [config.app.connect.url ?? config.run?.url, ...config.app.connect.allowedOrigins];
-      if (platform !== 'web' || origins.some((origin) => !origin || !isLoopback(origin))) {
+      const hasPlaceholder = (value: string) =>
+        /\$\{[A-Za-z_][A-Za-z_0-9]*\}|\{\{[A-Za-z_][A-Za-z_0-9]*(?:\|missing)?\}\}/.test(value);
+      if (platform !== 'web' || origins.some((origin) => !origin || (!hasPlaceholder(origin) && !isLoopback(origin)))) {
         ctx.addIssue({
           code: 'custom',
           path: ['app', 'connect', 'acceptSelfSignedCertificate'],

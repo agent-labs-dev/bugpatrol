@@ -2,7 +2,7 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { type Contract, denyList, requestPolicy } from '@bugpatrol/contract';
-import { type AppConfig, type BugpatrolConfig, ConfigError } from '@bugpatrol/core';
+import { type AppConfig, type BugpatrolConfig, ConfigError, isLoopback } from '@bugpatrol/core';
 import { type ApiCredentials, ApiDriver } from './api.js';
 import { Pacer } from './api-pacer.js';
 import { CliDriver, PRIVATE_DIR } from './cli.js';
@@ -75,6 +75,7 @@ export function createDriver(
   source: string = resolve(config.app.source),
   contract?: Contract,
   writes?: WriteLog,
+  root: string = source,
 ): Driver {
   const { platform, connect } = config.app;
   const readOnly = readOnlyOptions(config.app, writes);
@@ -124,16 +125,23 @@ export function createDriver(
     if (!url) {
       throw new ConfigError('Web driver requires app.connect.url or run.url');
     }
+    const resolvedUrl = vars(url);
+    const allowedOrigins = connect.allowedOrigins.map(vars);
+    if (connect.acceptSelfSignedCertificate && [resolvedUrl, ...allowedOrigins].some((origin) => !isLoopback(origin))) {
+      throw new ConfigError(
+        'app.connect.acceptSelfSignedCertificate is for a web app on a loopback address: app.connect.url and every app.connect.allowedOrigins must be localhost, 127.0.0.1 or [::1].',
+      );
+    }
     const viewport = config.viewports[0]!;
     return new WebDriver({
-      url: vars(url),
+      url: resolvedUrl,
       viewport: { width: viewport.width, height: viewport.height, deviceScaleFactor: viewport.deviceScaleFactor },
       redact,
-      allowedOrigins: connect.allowedOrigins.map(vars),
+      allowedOrigins,
       readOnly,
       loadTimeoutMs: connect.loadTimeoutMs,
       cookies: Object.fromEntries(Object.entries(connect.cookies).map(([name, value]) => [name, vars(value)])),
-      storageState: connect.storageState ? vars(connect.storageState) : undefined,
+      storageState: connect.storageState ? resolve(root, vars(connect.storageState)) : undefined,
       acceptSelfSignedCertificate: connect.acceptSelfSignedCertificate,
     });
   }

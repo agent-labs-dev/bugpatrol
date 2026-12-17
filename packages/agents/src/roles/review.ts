@@ -891,6 +891,7 @@ async function withBuild<T>(
           worktree,
           app?.contract,
           app?.writes,
+          root,
         );
         driver = next;
         await next.connect();

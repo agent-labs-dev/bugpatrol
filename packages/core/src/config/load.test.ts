@@ -85,6 +85,11 @@ describe('parseConfig', () => {
     const web = (connect: Record<string, unknown>, platform = 'web') =>
       parseConfig({ version: 1, app: { platform, connect: { acceptSelfSignedCertificate: true, ...connect } } });
     expect(web({ url: 'https://localhost:3000' }).app.connect.acceptSelfSignedCertificate).toBe(true);
+    expect(web({ url: 'https://localhost:${PORT}' }).app.connect.acceptSelfSignedCertificate).toBe(true);
+    expect(
+      web({ url: 'https://localhost:${PORT}', allowedOrigins: ['https://127.0.0.1:${API_PORT}'] }).app.connect
+        .acceptSelfSignedCertificate,
+    ).toBe(true);
     expect(() => web({ url: 'https://app.example.com' })).toThrow(/acceptSelfSignedCertificate/);
     expect(() => web({ url: 'https://localhost:3000', allowedOrigins: ['https://accounts.example.com'] })).toThrow(
       /acceptSelfSignedCertificate/,
