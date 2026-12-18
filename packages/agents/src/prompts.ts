@@ -502,6 +502,7 @@ export function explorerPrompt(input: {
   maxSteps: number;
   /** An api app: the endpoints of `rankForExplorer`, in order. */
   endpoints?: ExplorerTarget[];
+  lens?: 'defects' | 'friction';
 }): string {
   const screens = input.screens.length
     ? input.screens.map((screen) => `- ${screen.id}: ${screen.name}. ${screen.description}`).join('\n')
@@ -526,12 +527,15 @@ export function explorerPrompt(input: {
       ? 'Test the endpoints below in order, as deep as your steps allow. For each one, try its cases: a valid ' +
         'request, wrong input, a missing id, the data of another user, and a write and then a read. Save each ' +
         'flow that works as a routine with assertions, and report every problem.'
-      : input.screens.length
-        ? 'Enter the app. If "enter-app" works, use run_routine for it. Then find the screens that are NOT in the ' +
-          'known list below, and record and test each one. On a known screen, use each control that an earlier ' +
-          'session did not try. The goal is every screen and every control of the app.'
-        : 'This is the first visit. Enter the app, then map every screen that you can reach, use every safe ' +
-          'control on each one, and report every problem.');
+      : input.lens === 'friction'
+        ? 'Enter the app. If "enter-app" works, use run_routine for it. Then play the person and pursue the goal ' +
+          'that the app guide names, and report what it costs that person to reach it.'
+        : input.screens.length
+          ? 'Enter the app. If "enter-app" works, use run_routine for it. Then find the screens that are NOT in the ' +
+            'known list below, and record and test each one. On a known screen, use each control that an earlier ' +
+            'session did not try. The goal is every screen and every control of the app.'
+          : 'This is the first visit. Enter the app, then map every screen that you can reach, use every safe ' +
+            'control on each one, and report every problem.');
   const endpoints = input.endpoints
     ? `\nENDPOINTS TO TEST FIRST\n${
         input.endpoints.map((item) => `- ${item.endpoint.key}: ${item.reason}`).join('\n') || '(none)'

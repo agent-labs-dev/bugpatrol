@@ -224,6 +224,12 @@ describe('the friction lens', () => {
     expect(friction).toContain('PLAY ONE PERSON WITH ONE GOAL');
     expect(friction).toContain('Persona: a new admin.');
     expect(friction).not.toContain('FULL COVERAGE');
+    const input = { screens: [], routines: [], placeholders: [], maxSteps: 10 };
+    const prompt = explorerPrompt({ ...input, lens: 'friction' });
+    expect(prompt).toContain('play the person');
+    expect(prompt).not.toContain('every screen and every control');
+    expect(prompt).not.toContain('report every problem');
+    expect(explorerPrompt({ ...input, goal: 'Buy a mug' })).toContain('Buy a mug');
     expect(explorerSystem('web', '')).toContain('FULL COVERAGE');
     expect(judgeSystem([], 'web', 'friction')).toContain('FRICTION RULES');
     expect(judgeSystem([], 'web')).not.toContain('FRICTION RULES');

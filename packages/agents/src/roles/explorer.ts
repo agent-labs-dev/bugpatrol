@@ -159,6 +159,7 @@ export async function runExplorer(
       placeholders: session.vars.names(),
       maxSteps: opts.maxSteps ?? config.maxSteps,
       endpoints,
+      lens: config.lens,
     }),
     tools: explorerTools(session).map((tool) => stopOnCancellation(session, tool)),
     maxSteps: opts.maxSteps ?? config.maxSteps,
