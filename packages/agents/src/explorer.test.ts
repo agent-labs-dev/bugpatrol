@@ -218,6 +218,18 @@ describe('a cli wait', () => {
   });
 });
 
+describe('the friction lens', () => {
+  it('plays a persona with a goal instead of covering every control, and the judge checks the counts', () => {
+    const friction = explorerSystem('web', 'Persona: a new admin.', [], [], 'friction');
+    expect(friction).toContain('PLAY ONE PERSON WITH ONE GOAL');
+    expect(friction).toContain('Persona: a new admin.');
+    expect(friction).not.toContain('FULL COVERAGE');
+    expect(explorerSystem('web', '')).toContain('FULL COVERAGE');
+    expect(judgeSystem([], 'web', 'friction')).toContain('FRICTION RULES');
+    expect(judgeSystem([], 'web')).not.toContain('FRICTION RULES');
+  });
+});
+
 describe('the explorer prompt', () => {
   it('gives an api explorer requests and endpoints, not screens', () => {
     const api = explorerSystem('api', '');

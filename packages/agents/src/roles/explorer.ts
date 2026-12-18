@@ -150,6 +150,7 @@ export async function runExplorer(
       guide.text ?? '',
       lessonsFor(await session.workspace.readMemory(), 'explorer'),
       session.config.agents.checks,
+      config.lens,
     ),
     prompt: explorerPrompt({
       goal: opts.goal,
