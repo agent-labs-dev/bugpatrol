@@ -22,7 +22,7 @@ export async function runJudge(
       system: judgeSystem(
         lessonsFor(await session.workspace.readMemory(), 'judge'),
         session.config.app.platform,
-        session.config.agents.explorer.lens,
+        candidates.some((candidate) => candidate.lens === 'friction'),
       ),
       prompt: judgePrompt(opts.sessionIds, candidates, issues),
       tools: judgeTools(session, opts.sessionIds, runtime.label),

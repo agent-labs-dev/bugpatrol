@@ -15,8 +15,13 @@ describe('agentEnv', () => {
   });
 
   it('names the keys it withholds', () => {
-    expect(withheldKeys('claude', env)).toEqual(['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']);
-    expect(withheldKeys('claude', { PATH: '/bin' })).toEqual([]);
-    expect(withheldKeys('codex', env)).toEqual([]);
+    expect(withheldKeys('claude -p', env)).toEqual(['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']);
+    expect(withheldKeys('claude -p', { PATH: '/bin' })).toEqual([]);
+    expect(withheldKeys('codex exec', env)).toEqual([]);
+  });
+
+  it('does not name a key that the command sets itself', () => {
+    expect(withheldKeys('ANTHROPIC_API_KEY=x claude -p', env)).toEqual(['ANTHROPIC_AUTH_TOKEN']);
+    expect(withheldKeys('ANTHROPIC_API_KEY=x ANTHROPIC_AUTH_TOKEN=y claude -p', env)).toEqual([]);
   });
 });

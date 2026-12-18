@@ -29,10 +29,26 @@ export function agentEnv(program: string | undefined, env: NodeJS.ProcessEnv = p
   return kept;
 }
 
-/** Names the provider keys that an agent CLI will not receive from the environment, if any are set. */
-export function withheldKeys(program: string | undefined, env: NodeJS.ProcessEnv = process.env): string[] {
+/** The names a command sets itself, as the leading `NAME=value` words. */
+function assignedNames(command: string): string[] {
+  const names: string[] = [];
+  for (const word of command.trim().split(/\s+/)) {
+    const name = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(word)?.[1];
+    if (!name) break;
+    names.push(name);
+  }
+  return names;
+}
+
+/**
+ * Names the provider keys in the environment that an agent CLI command will
+ * not receive, because the command does not set them itself.
+ */
+export function withheldKeys(command: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const program = commandProgram(command);
   if (!program || basename(program) !== 'claude') return [];
-  return CLAUDE_PROVIDER_KEYS.filter((key) => env[key]);
+  const own = assignedNames(command);
+  return CLAUDE_PROVIDER_KEYS.filter((key) => env[key] && !own.includes(key));
 }
 
 export function isCodex(program: string): boolean {

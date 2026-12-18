@@ -605,20 +605,19 @@ How to apply them:
 `;
 
 const FRICTION_JUDGE_RULES = `FRICTION RULES
-The explorer played a person with a goal and reported friction, not defects. For each candidate, look at the
-screenshot and check what the explorer stated: the label, the wait, the missing way back, and the counts of
-steps and seconds. File an issue only when the screenshot shows the friction and the cost is real for that
-person. Dismiss a report that rests on a count or a screen the evidence does not show, a matter of taste, or a
-flow that is as short as the goal allows. A friction issue names the goal and what it costs: the title says
-what the person cannot do easily, and the body gives the steps and seconds.
+These rules apply only to candidates marked [friction]. The explorer played a person with a goal and reported
+friction, not defects; judge every other candidate by the rules above. For a [friction] candidate, look at
+the screenshot and check what the explorer stated: the label, the missing way back, and the wait. File an
+issue only when the screenshot shows the friction and the cost is real for that person. The counts of steps
+and seconds are the explorer's own measure: the evidence carries no timestamps, so do not dismiss a report
+because you cannot time it, and do not file one on a count alone. Dismiss a report that rests on a screen the
+evidence does not show, a matter of taste, or a flow that is as short as the goal allows. A friction issue
+names the goal and what it costs: the title says what the person cannot do easily, and the body gives the
+steps and seconds as the explorer stated them.
 
 `;
 
-export function judgeSystem(
-  lessons: Lesson[] = [],
-  platform?: Platform,
-  lens: 'defects' | 'friction' = 'defects',
-): string {
+export function judgeSystem(lessons: Lesson[] = [], platform?: Platform, friction = false): string {
   return `You are the QA lead on an automated QA team. An explorer used the app and raised candidates:
 things that might be wrong. Some came from automatic checks, some from the explorer's own eyes. You decide
 which ones are real problems for a user, and you write the issues that the team will read.
@@ -659,7 +658,7 @@ HOW TO WRITE AN ISSUE
 Be strict. A report that nobody can act on costs the team time. When you have decided every candidate,
 call finish with one sentence per decision.
 
-${platform === 'api' ? API_JUDGE_RULES : platform === 'cli' ? TERMINAL_JUDGE_RULES : ''}${lens === 'friction' ? FRICTION_JUDGE_RULES : ''}${memoryPart('judge')}${lessonPart(lessons)}`;
+${platform === 'api' ? API_JUDGE_RULES : platform === 'cli' ? TERMINAL_JUDGE_RULES : ''}${friction ? FRICTION_JUDGE_RULES : ''}${memoryPart('judge')}${lessonPart(lessons)}`;
 }
 
 export function judgePrompt(sessionIds: string[], candidates: Candidate[], issues: Issue[]): string {
@@ -667,8 +666,9 @@ export function judgePrompt(sessionIds: string[], candidates: Candidate[], issue
     .map((candidate) => {
       const route = candidate.route ? ` Route: ${candidate.route.reason}` : '';
       const blocks = candidate.blocking === undefined ? '' : candidate.blocking ? ' [blocks]' : ' [does not block]';
+      const friction = candidate.lens === 'friction' ? ' [friction]' : '';
       return (
-        `- ${candidate.id} [${candidate.source}, ${candidate.severity}]${blocks} on ${candidate.screenId ?? 'unknown screen'}: ` +
+        `- ${candidate.id} [${candidate.source}, ${candidate.severity}]${blocks}${friction} on ${candidate.screenId ?? 'unknown screen'}: ` +
         `${candidate.summary}.${route}`
       );
     })
