@@ -150,6 +150,7 @@ export async function runExplorer(
       guide.text ?? '',
       lessonsFor(await session.workspace.readMemory(), 'explorer'),
       session.config.agents.checks,
+      config.lens,
     ),
     prompt: explorerPrompt({
       goal: opts.goal,
@@ -158,6 +159,7 @@ export async function runExplorer(
       placeholders: session.vars.names(),
       maxSteps: opts.maxSteps ?? config.maxSteps,
       endpoints,
+      lens: config.lens,
     }),
     tools: explorerTools(session).map((tool) => stopOnCancellation(session, tool)),
     maxSteps: opts.maxSteps ?? config.maxSteps,
