@@ -10,7 +10,14 @@ import {
   type RoutineStep,
   resolvePointer,
 } from '@bugpatrol/core';
-import { ApiDriver, type Driver, type DriverAction, type Observation, type RawResponse } from '@bugpatrol/drivers';
+import {
+  ApiDriver,
+  type Driver,
+  type DriverAction,
+  type Observation,
+  type RawResponse,
+  responseCaptures,
+} from '@bugpatrol/drivers';
 import { stoppedAt } from './review-comment.js';
 import type { AgentSession } from './session.js';
 import { Vars } from './vars.js';
@@ -245,12 +252,115 @@ export async function replaySteps(
   return { ok: !result.error, failedStep: result.failedStep, error: result.error, degraded: result.degraded };
 }
 
+const SAFE_API_READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+const WIDEN_LIMIT_PARAMS = new Set(['limit', 'page_size', 'per_page']);
+const MIN_RECOVERY_LIMIT = 100;
+
+function isSafeApiReadStep(step: RoutineStep | undefined): step is Extract<RoutineStep, { kind: 'request' }> {
+  return step?.kind === 'request' && SAFE_API_READ_METHODS.has(step.method.toUpperCase());
+}
+
+/**
+ * Widens a small pagination limit on a safe API read URL so replay recovery can
+ * locate an event that moved past the recorded window (for example `limit=6`
+ * when new Channel activity pushed a Task handoff event to index 9).
+ */
+export function widenPaginationLimit(url: string, minLimit = MIN_RECOVERY_LIMIT): string {
+  const queryStart = url.indexOf('?');
+  if (queryStart < 0) return url;
+  const hashStart = url.indexOf('#', queryStart);
+  const query = hashStart < 0 ? url.slice(queryStart + 1) : url.slice(queryStart + 1, hashStart);
+  const params = new URLSearchParams(query);
+  let changed = false;
+  for (const [key, value] of [...params.entries()]) {
+    if (!WIDEN_LIMIT_PARAMS.has(key.toLowerCase())) continue;
+    if (!/^\d+$/.test(value)) continue;
+    const numeric = Number(value);
+    if (numeric > 0 && numeric < minLimit) {
+      params.set(key, String(minLimit));
+      changed = true;
+    }
+  }
+  if (!changed) return url;
+  const prefix = url.slice(0, queryStart);
+  const suffix = hashStart < 0 ? '' : url.slice(hashStart);
+  return `${prefix}?${params.toString()}${suffix}`;
+}
+
+function isCapturableScalar(found: { value: unknown } | undefined): boolean {
+  if (!found) return false;
+  const { value } = found;
+  return (typeof value === 'string' || typeof value === 'number') && value !== '[redacted]';
+}
+
+function splitArrayIndexPointer(pointer: string): { prefix: string; index: number; suffix: string } | undefined {
+  if (!pointer.startsWith('/')) return undefined;
+  const tokens = pointer.split('/').slice(1);
+  for (let pos = tokens.length - 2; pos >= 0; pos--) {
+    if (/^\d+$/.test(tokens[pos]!)) {
+      return {
+        prefix: pos === 0 ? '' : `/${tokens.slice(0, pos).join('/')}`,
+        index: Number(tokens[pos]!),
+        suffix: `/${tokens.slice(pos + 1).join('/')}`,
+      };
+    }
+  }
+  return undefined;
+}
+
+function hasArrayIndexCapture(capture: Record<string, string> | undefined): boolean {
+  if (!capture) return false;
+  return Object.values(capture).some((pointer) => splitArrayIndexPointer(pointer) !== undefined);
+}
+
+/**
+ * Resolves a capture pointer, falling back to sibling elements of its enclosing
+ * array when an event shifted from its recorded index.
+ */
+export function resolveShiftedPointer(parsed: unknown, pointer: string): string | undefined {
+  if (isCapturableScalar(resolvePointer(parsed, pointer))) return pointer;
+  const split = splitArrayIndexPointer(pointer);
+  if (!split) return undefined;
+  const container = resolvePointer(parsed, split.prefix);
+  if (!container || !Array.isArray(container.value)) return undefined;
+  for (let i = 0; i < container.value.length; i++) {
+    if (i === split.index) continue;
+    const candidate = `${split.prefix}/${i}${split.suffix}`;
+    if (isCapturableScalar(resolvePointer(parsed, candidate))) return candidate;
+  }
+  return undefined;
+}
+
+async function recoverShiftedApiCapture(
+  driver: Driver,
+  action: Extract<DriverAction, { kind: 'request' }>,
+  session: AgentSession,
+): Promise<Record<string, string> | undefined> {
+  const pointers = action.capture;
+  if (!pointers || !hasArrayIndexCapture(pointers)) return undefined;
+  const recoveryUrl = widenPaginationLimit(action.url);
+  const retry = await driver.act({ ...action, url: recoveryUrl, capture: undefined });
+  const raw = driver.lastRaw?.();
+  if (!retry.ok || !raw || raw.status < 200 || raw.status >= 300 || raw.json === undefined) return undefined;
+  const resolved: Record<string, string> = {};
+  for (const [name, pointer] of Object.entries(pointers)) {
+    const concrete = resolveShiftedPointer(raw.json, pointer);
+    if (!concrete) return undefined;
+    resolved[name] = concrete;
+  }
+  try {
+    return responseCaptures(raw.status, raw.text, resolved, (value) => String(session.vars.redact(value)));
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * An API finding records the exploration prefix too. Keep every request, but
  * require only response captures that a later request consumes. Routine replay
  * retains all captures, since callers outside its steps can consume them.
  */
-function captureDependencies(steps: RoutineStep[]): RoutineStep[] {
+export function captureDependencies(steps: RoutineStep[]): RoutineStep[] {
   const needed = new Set<string>();
   return [...steps]
     .reverse()
@@ -292,20 +402,37 @@ async function runSteps(
     }
     const step = steps[index]!;
     try {
-      const result = await actWhenReady(driver, toAction(step, session), session, windowMs);
+      const action = toAction(step, session);
+      const result = await actWhenReady(driver, action, session, windowMs);
       if (version !== driver.controlVersion)
         throw new Error('Human takeover interrupted replay; look again and start a new path');
       degraded ||= Boolean(result.degraded);
+      let captures = result.captures;
       if (!result.ok) {
-        if (skippable && result.retryable !== false && isTargeted(step)) {
-          skipped.push(index);
-          continue;
+        if (
+          driver.platform === 'api' &&
+          isSafeApiReadStep(step) &&
+          action.kind === 'request' &&
+          result.error?.includes('Response capture') &&
+          hasArrayIndexCapture(action.capture)
+        ) {
+          const recovered = await recoverShiftedApiCapture(driver, action, session);
+          if (recovered) {
+            captures = recovered;
+            degraded = true;
+          }
         }
-        failedStep = index;
-        error = result.error ?? 'Action failed';
-        break;
+        if (!captures) {
+          if (skippable && result.retryable !== false && isTargeted(step)) {
+            skipped.push(index);
+            continue;
+          }
+          failedStep = index;
+          error = result.error ?? 'Action failed';
+          break;
+        }
       }
-      session.vars.capture(result.captures);
+      session.vars.capture(captures);
       await driver.settle();
       if (version !== driver.controlVersion)
         throw new Error('Human takeover interrupted replay; look again and start a new path');
