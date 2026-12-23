@@ -701,3 +701,176 @@ it('still refuses shifted captures that point to credential fields', async () =>
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it('keeps captures from one recorded array element together when that event shifts beyond the page', async () => {
+  const continuations: string[] = [];
+  const server = createServer((request, response) => {
+    response.setHeader('Content-Type', 'application/json');
+    const parsed = new URL(request.url ?? '/', 'http://127.0.0.1');
+    if (parsed.pathname === '/items') {
+      const events = Array.from({ length: 12 }, (_, index) =>
+        index === 9 ? { id: 'handoff-event', created_thread_id: 'handoff-thread' } : { id: `message-${index}` },
+      );
+      response.end(JSON.stringify({ result: { events: events.slice(0, Number(parsed.searchParams.get('limit'))) } }));
+    } else {
+      continuations.push(parsed.pathname);
+      response.end(JSON.stringify({ ok: true }));
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected TCP server');
+  const url = `http://127.0.0.1:${address.port}`;
+  const root = await mkdtemp(join(tmpdir(), 'bugpatrol-capture-group-'));
+  const vars = new Vars();
+  const driver = new ApiDriver({
+    url,
+    credentials: { self: {} },
+    policy: requestPolicy(buildContract(await loadSpec({ file: fixtureSpecPath }), {}), {
+      url,
+      methods: ['GET'],
+      deny: [],
+      disposable: false,
+    }),
+    pacer: new Pacer({ perMinute: 60_000 }),
+    timeoutMs: 1000,
+    redact: (value) => vars.redact(value) as string,
+  });
+  try {
+    const record = await new Workspace(root).startSession('explorer');
+    const session = new AgentSession(
+      root,
+      parseConfig({ version: 1, app: { platform: 'api', connect: { url } } }),
+      vars,
+      record.id,
+      'explorer',
+      driver,
+    );
+    const result = await replaySteps(session, [
+      {
+        kind: 'request',
+        method: 'GET',
+        url: '/items?limit=6',
+        capture: {
+          RESPONSE_EVENT: '/result/events/3/id',
+          RESPONSE_THREAD: '/result/events/3/created_thread_id',
+        },
+      },
+      { kind: 'request', method: 'GET', url: '/items/{{RESPONSE_EVENT}}/{{RESPONSE_THREAD}}' },
+    ]);
+    expect(result).toMatchObject({ ok: true, degraded: true });
+    expect(continuations).toEqual(['/items/handoff-event/handoff-thread']);
+  } finally {
+    await driver.close();
+    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it.each([false, true])(
+  'resumes after a wider read refreshes an unchanged required capture (thread seeded: %s)',
+  async (seedThread) => {
+    let submissions = 0;
+    const continuations: string[] = [];
+    const server = createServer((request, response) => {
+      response.setHeader('Content-Type', 'application/json');
+      const parsed = new URL(request.url ?? '/', 'http://127.0.0.1');
+      if (request.method === 'POST') {
+        submissions++;
+        response.end(JSON.stringify({ status: 'processing' }));
+      } else if (parsed.pathname === '/items') {
+        const events = Array.from({ length: 12 }, (_, index) =>
+          index === 9 ? { created_thread_id: 'thread-9' } : { type: 'message' },
+        );
+        response.end(
+          JSON.stringify({
+            result: { channel_id: 'channel-1', events: events.slice(0, Number(parsed.searchParams.get('window'))) },
+          }),
+        );
+      } else {
+        continuations.push(parsed.pathname);
+        response.end(JSON.stringify({ status: 'completed' }));
+      }
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected TCP server');
+    const url = `http://127.0.0.1:${address.port}`;
+    const root = await mkdtemp(join(tmpdir(), 'bugpatrol-manual-refresh-'));
+    const vars = new Vars();
+    vars.capture({ RESPONSE_CHANNEL: 'channel-1', ...(seedThread ? { RESPONSE_THREAD: 'thread-9' } : {}) });
+    const driver = new ApiDriver({
+      url,
+      credentials: { self: {} },
+      policy: requestPolicy(buildContract(await loadSpec({ file: fixtureSpecPath }), {}), {
+        url,
+        methods: ['GET', 'POST'],
+        deny: [],
+        disposable: false,
+      }),
+      pacer: new Pacer({ perMinute: 60_000 }),
+      timeoutMs: 1000,
+      redact: (value) => vars.redact(value) as string,
+    });
+    try {
+      const record = await new Workspace(root).startSession('explorer');
+      const session = new AgentSession(
+        root,
+        parseConfig({ version: 1, app: { platform: 'api', connect: { url } } }),
+        vars,
+        record.id,
+        'explorer',
+        driver,
+      );
+      const target: CaptureTarget = {
+        capture: {},
+        steps: [
+          { kind: 'request', method: 'POST', url: '/items', body: '{}' },
+          {
+            kind: 'request',
+            method: 'GET',
+            url: '/items?window=6',
+            capture: { RESPONSE_CHANNEL: '/result/channel_id', RESPONSE_THREAD: '/result/events/3/created_thread_id' },
+          },
+          { kind: 'request', method: 'GET', url: '/items/{{RESPONSE_CHANNEL}}/{{RESPONSE_THREAD}}' },
+        ],
+      };
+      await captureTargets(
+        session,
+        {
+          label: 'scripted',
+          async run(task) {
+            const call = (name: string, input: Record<string, unknown>) =>
+              task.tools.find((tool) => tool.name === name)!.run(input);
+            expect((await call('replay_issue_steps', { target: 1 })).isError).toBe(true);
+            expect(
+              (
+                await call('request', {
+                  method: 'GET',
+                  url: '/items?window=80',
+                  capture: {
+                    RESPONSE_CHANNEL: '/result/channel_id',
+                    RESPONSE_THREAD: '/result/events/9/created_thread_id',
+                  },
+                })
+              ).isError,
+            ).not.toBe(true);
+            const resumed = await call('replay_issue_steps', { target: 1, resume: true });
+            expect(resumed.isError).not.toBe(true);
+            await call('capture_after', { target: 1, reached: true, note: 'Continued after refreshing captures' });
+            await call('finish_retest', { summary: 'Finished' });
+            return { stop: 'done', steps: 5, costUsd: 0 };
+          },
+        },
+        [target],
+        { system: '', prompt: '', replay: { windowMs: 200 } },
+      );
+      expect(continuations).toEqual(['/items/channel-1/thread-9']);
+      expect(submissions).toBe(1);
+    } finally {
+      await driver.close();
+      await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);

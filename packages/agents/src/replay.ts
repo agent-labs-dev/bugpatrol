@@ -314,21 +314,60 @@ function hasArrayIndexCapture(capture: Record<string, string> | undefined): bool
 }
 
 /**
- * Resolves a capture pointer, falling back to sibling elements of its enclosing
- * array when an event shifted from its recorded index.
+ * Resolves a set of capture pointers, keeping pointers that originally targeted
+ * the same array element bound to a single matching sibling when that element
+ * shifted from its recorded index.
+ */
+export function resolveShiftedPointers(
+  parsed: unknown,
+  pointers: Record<string, string>,
+): Record<string, string> | undefined {
+  const resolved: Record<string, string> = {};
+  const groups = new Map<string, { prefix: string; index: number; entries: Array<[string, string]> }>();
+
+  for (const [name, pointer] of Object.entries(pointers)) {
+    const split = splitArrayIndexPointer(pointer);
+    if (!split) {
+      if (!isCapturableScalar(resolvePointer(parsed, pointer))) return undefined;
+      resolved[name] = pointer;
+      continue;
+    }
+    const key = `${split.prefix}/${split.index}`;
+    const group = groups.get(key);
+    if (group) group.entries.push([name, split.suffix]);
+    else groups.set(key, { prefix: split.prefix, index: split.index, entries: [[name, split.suffix]] });
+  }
+
+  for (const { prefix, index, entries } of groups.values()) {
+    const matchesAt = (candidateIndex: number) =>
+      entries.every(([, suffix]) => isCapturableScalar(resolvePointer(parsed, `${prefix}/${candidateIndex}${suffix}`)));
+
+    let matchedIndex: number | undefined;
+    if (matchesAt(index)) {
+      matchedIndex = index;
+    } else {
+      const container = resolvePointer(parsed, prefix);
+      if (!container || !Array.isArray(container.value)) return undefined;
+      for (let i = 0; i < container.value.length; i++) {
+        if (i === index) continue;
+        if (matchesAt(i)) {
+          matchedIndex = i;
+          break;
+        }
+      }
+    }
+    if (matchedIndex === undefined) return undefined;
+    for (const [name, suffix] of entries) resolved[name] = `${prefix}/${matchedIndex}${suffix}`;
+  }
+  return resolved;
+}
+
+/**
+ * Resolves a single capture pointer, falling back to sibling elements of its
+ * enclosing array when an event shifted from its recorded index.
  */
 export function resolveShiftedPointer(parsed: unknown, pointer: string): string | undefined {
-  if (isCapturableScalar(resolvePointer(parsed, pointer))) return pointer;
-  const split = splitArrayIndexPointer(pointer);
-  if (!split) return undefined;
-  const container = resolvePointer(parsed, split.prefix);
-  if (!container || !Array.isArray(container.value)) return undefined;
-  for (let i = 0; i < container.value.length; i++) {
-    if (i === split.index) continue;
-    const candidate = `${split.prefix}/${i}${split.suffix}`;
-    if (isCapturableScalar(resolvePointer(parsed, candidate))) return candidate;
-  }
-  return undefined;
+  return resolveShiftedPointers(parsed, { _: pointer })?._;
 }
 
 async function recoverShiftedApiCapture(
@@ -342,12 +381,8 @@ async function recoverShiftedApiCapture(
   const retry = await driver.act({ ...action, url: recoveryUrl, capture: undefined });
   const raw = driver.lastRaw?.();
   if (!retry.ok || !raw || raw.status < 200 || raw.status >= 300 || raw.json === undefined) return undefined;
-  const resolved: Record<string, string> = {};
-  for (const [name, pointer] of Object.entries(pointers)) {
-    const concrete = resolveShiftedPointer(raw.json, pointer);
-    if (!concrete) return undefined;
-    resolved[name] = concrete;
-  }
+  const resolved = resolveShiftedPointers(raw.json, pointers);
+  if (!resolved) return undefined;
   try {
     return responseCaptures(raw.status, raw.text, resolved, (value) => String(session.vars.redact(value)));
   } catch {

@@ -23,6 +23,8 @@ function runId(): string {
 export class Vars {
   private readonly values = new Map<string, string>();
   private readonly responseNames = new Set<string>();
+  private captureSeq = 0;
+  private readonly capturedAt = new Map<string, number>();
   private readonly historicalValues: [string, string][] = [];
   private readonly configValues = new Map<string, string>();
 
@@ -69,7 +71,13 @@ export class Vars {
     for (const [name, value] of Object.entries(values)) {
       this.responseNames.add(name);
       this.set(name, value);
+      this.capturedAt.set(name, ++this.captureSeq);
     }
+  }
+
+  /** Monotonic sequence of the latest response capture for `name`, or `0` when never captured. */
+  captureRevision(name: string): number {
+    return this.capturedAt.get(name) ?? 0;
   }
 
   /** Names consumed by the same placeholder grammar as resolve. */

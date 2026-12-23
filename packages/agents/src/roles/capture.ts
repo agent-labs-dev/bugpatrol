@@ -105,7 +105,7 @@ export async function captureTargets(
         index: number;
         controlVersion: number | undefined;
         failed: boolean;
-        priorCaptures: Array<[string, string | undefined]>;
+        requiredCaptures: Array<[string, number]>;
       }
     | undefined;
   let finishSummary = '';
@@ -151,9 +151,9 @@ export async function captureTargets(
             };
           const capturesRecovered =
             resumePoint.failed &&
-            resumePoint.priorCaptures.length > 0 &&
-            resumePoint.priorCaptures.every(
-              ([name, prior]) => session.vars.has(name) && session.vars.resolve(`{{${name}}}`) !== prior,
+            resumePoint.requiredCaptures.length > 0 &&
+            resumePoint.requiredCaptures.every(
+              ([name, priorRevision]) => session.vars.has(name) && session.vars.captureRevision(name) > priorRevision,
             ) &&
             resumePoint.index + 1 < target.steps.length;
           start = capturesRecovered ? resumePoint.index + 1 : resumePoint.index;
@@ -165,19 +165,16 @@ export async function captureTargets(
           const failed = target.steps[index];
           if (api && isSafeApiRead(failed)) {
             const required = captureDependencies(target.steps)[index];
-            const priorCaptures: Array<[string, string | undefined]> =
+            const requiredCaptures: Array<[string, number]> =
               required?.kind === 'request'
-                ? Object.keys(required.capture ?? {}).map((name) => [
-                    name,
-                    session.vars.has(name) ? session.vars.resolve(`{{${name}}}`) : undefined,
-                  ])
+                ? Object.keys(required.capture ?? {}).map((name) => [name, session.vars.captureRevision(name)])
                 : [];
             resumePoint = {
               target,
               index,
               controlVersion: driver.controlVersion,
               failed: true,
-              priorCaptures,
+              requiredCaptures,
             };
           }
           return {
@@ -196,7 +193,7 @@ export async function captureTargets(
             index: refreshIndex,
             controlVersion: driver.controlVersion,
             failed: false,
-            priorCaptures: [],
+            requiredCaptures: [],
           };
         const observation = await driver.observe();
         const file = await session.capture(observation, `retest-steps-${input.target}`);
