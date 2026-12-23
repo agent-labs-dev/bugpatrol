@@ -316,7 +316,8 @@ function hasArrayIndexCapture(capture: Record<string, string> | undefined): bool
 /**
  * Resolves a set of capture pointers, keeping pointers that originally targeted
  * the same array element bound to a single matching sibling when that element
- * shifted from its recorded index.
+ * shifted from its recorded index, and preventing distinct recorded elements in
+ * the same array from collapsing onto the same shifted index.
  */
 export function resolveShiftedPointers(
   parsed: unknown,
@@ -338,8 +339,17 @@ export function resolveShiftedPointers(
     else groups.set(key, { prefix: split.prefix, index: split.index, entries: [[name, split.suffix]] });
   }
 
-  for (const { prefix, index, entries } of groups.values()) {
+  const claimedByPrefix = new Map<string, Set<number>>();
+  const orderedGroups = [...groups.values()].sort((a, b) => a.index - b.index);
+
+  for (const { prefix, index, entries } of orderedGroups) {
+    let claimed = claimedByPrefix.get(prefix);
+    if (!claimed) {
+      claimed = new Set<number>();
+      claimedByPrefix.set(prefix, claimed);
+    }
     const matchesAt = (candidateIndex: number) =>
+      !claimed.has(candidateIndex) &&
       entries.every(([, suffix]) => isCapturableScalar(resolvePointer(parsed, `${prefix}/${candidateIndex}${suffix}`)));
 
     let matchedIndex: number | undefined;
@@ -357,6 +367,7 @@ export function resolveShiftedPointers(
       }
     }
     if (matchedIndex === undefined) return undefined;
+    claimed.add(matchedIndex);
     for (const [name, suffix] of entries) resolved[name] = `${prefix}/${matchedIndex}${suffix}`;
   }
   return resolved;

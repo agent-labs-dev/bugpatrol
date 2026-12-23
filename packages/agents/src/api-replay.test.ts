@@ -7,7 +7,7 @@ import { buildContract, loadSpec, requestPolicy } from '@bugpatrol/contract';
 import { parseConfig, type RoutineStep } from '@bugpatrol/core';
 import { ApiDriver, Pacer } from '@bugpatrol/drivers';
 import { expect, it } from 'vitest';
-import { replaySteps, resolveShiftedPointer, widenPaginationLimit } from './replay.js';
+import { replaySteps, resolveShiftedPointer, resolveShiftedPointers, widenPaginationLimit } from './replay.js';
 import { type CaptureTarget, captureTargets } from './roles/capture.js';
 import { AgentSession } from './session.js';
 import { Vars } from './vars.js';
@@ -760,6 +760,110 @@ it('keeps captures from one recorded array element together when that event shif
     ]);
     expect(result).toMatchObject({ ok: true, degraded: true });
     expect(continuations).toEqual(['/items/handoff-event/handoff-thread']);
+  } finally {
+    await driver.close();
+    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('keeps distinct shifted array-element capture groups on distinct elements', async () => {
+  // Overlapping uniform shift (+3): recorded 1 -> 4 and recorded 4 -> 7, even when declared out of index order.
+  const overlapping = {
+    result: {
+      events: Array.from({ length: 10 }, (_, index) =>
+        index === 4
+          ? { id: 'ev-A', created_thread_id: 'thrd-A' }
+          : index === 7
+            ? { id: 'ev-B', created_thread_id: 'thrd-B' }
+            : { type: 'MessageEvent' },
+      ),
+    },
+  };
+  expect(
+    resolveShiftedPointers(overlapping, {
+      RESPONSE_B: '/result/events/4/created_thread_id',
+      RESPONSE_A: '/result/events/1/created_thread_id',
+    }),
+  ).toEqual({
+    RESPONSE_A: '/result/events/4/created_thread_id',
+    RESPONSE_B: '/result/events/7/created_thread_id',
+  });
+
+  // When only one matching element exists, refuse recovery instead of duplicating it across both groups.
+  const singleMatch = {
+    result: {
+      events: [{ type: 'MessageEvent' }, { type: 'MessageEvent' }, { id: 'ev-A', created_thread_id: 'thrd-A' }],
+    },
+  };
+  expect(
+    resolveShiftedPointers(singleMatch, {
+      RESPONSE_A: '/result/events/1/created_thread_id',
+      RESPONSE_B: '/result/events/4/created_thread_id',
+    }),
+  ).toBeUndefined();
+
+  const continuations: string[] = [];
+  const server = createServer((request, response) => {
+    response.setHeader('Content-Type', 'application/json');
+    const parsed = new URL(request.url ?? '/', 'http://127.0.0.1');
+    if (parsed.pathname === '/items') {
+      const events = Array.from({ length: 12 }, (_, index) =>
+        index === 2
+          ? { type: 'ThreadCreateEvent', id: 'ev-A', created_thread_id: 'thrd-A' }
+          : index === 9
+            ? { type: 'ThreadCreateEvent', id: 'ev-B', created_thread_id: 'thrd-B' }
+            : { type: 'MessageEvent' },
+      );
+      response.end(JSON.stringify({ result: { events: events.slice(0, Number(parsed.searchParams.get('limit'))) } }));
+    } else {
+      continuations.push(parsed.pathname);
+      response.end(JSON.stringify({ ok: true }));
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected TCP server');
+  const url = `http://127.0.0.1:${address.port}`;
+  const root = await mkdtemp(join(tmpdir(), 'bugpatrol-two-shifted-groups-'));
+  const vars = new Vars();
+  const driver = new ApiDriver({
+    url,
+    credentials: { self: {} },
+    policy: requestPolicy(buildContract(await loadSpec({ file: fixtureSpecPath }), {}), {
+      url,
+      methods: ['GET'],
+      deny: [],
+      disposable: false,
+    }),
+    pacer: new Pacer({ perMinute: 60_000 }),
+    timeoutMs: 1000,
+    redact: (value) => vars.redact(value) as string,
+  });
+  try {
+    const record = await new Workspace(root).startSession('explorer');
+    const session = new AgentSession(
+      root,
+      parseConfig({ version: 1, app: { platform: 'api', connect: { url } } }),
+      vars,
+      record.id,
+      'explorer',
+      driver,
+    );
+    const result = await replaySteps(session, [
+      {
+        kind: 'request',
+        method: 'GET',
+        url: '/items?limit=6',
+        capture: {
+          RESPONSE_A_THREAD: '/result/events/1/created_thread_id',
+          RESPONSE_B_THREAD: '/result/events/4/created_thread_id',
+        },
+      },
+      { kind: 'request', method: 'GET', url: '/items/{{RESPONSE_A_THREAD}}/{{RESPONSE_B_THREAD}}' },
+    ]);
+    expect(result).toMatchObject({ ok: true, degraded: true });
+    expect(continuations).toEqual(['/items/thrd-A/thrd-B']);
   } finally {
     await driver.close();
     await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
