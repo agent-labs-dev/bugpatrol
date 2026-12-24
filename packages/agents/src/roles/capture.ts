@@ -1,6 +1,6 @@
 import { type Evidence, formatHttpExchange, type RetestCapture, type RoutineStep } from '@bugpatrol/core';
 import { captureParts, evidenceParts } from '../evidence.js';
-import { type replayRoutine, replaySteps } from '../replay.js';
+import { captureDependencies, type replayRoutine, replaySteps } from '../replay.js';
 import type { AgentSession } from '../session.js';
 import { explorerTools } from '../tools/explorer.js';
 import type { RoleOutcome, Runtime, Tool, ToolContent } from '../types.js';
@@ -38,12 +38,12 @@ function recordSetup(
   targets: CaptureTarget[],
   captured: Set<CaptureTarget>,
   setup: Map<unknown, string | undefined>,
-  onReplay: () => void,
+  onReplay: (routineId: unknown) => void,
 ): Tool {
   return {
     ...tool,
     async run(input) {
-      onReplay();
+      onReplay(input.id);
       const result = await tool.run(input);
       const failure = result.isError
         ? result.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join(' ')
@@ -99,10 +99,19 @@ export async function captureTargets(
   const captured = new Set<CaptureTarget>();
   /** The latest replay result per routine id: a failure message, or undefined once it succeeds. */
   const setup = new Map<unknown, string | undefined>();
-  let resumePoint: { target: CaptureTarget; index: number; controlVersion: number | undefined } | undefined;
+  let resumePoint:
+    | {
+        target: CaptureTarget;
+        index: number;
+        controlVersion: number | undefined;
+        failed: boolean;
+        requiredCaptures: Array<[string, number]>;
+      }
+    | undefined;
   let finishSummary = '';
   const allowed = new Set([
     'look',
+    'request',
     'tap',
     'type',
     'press',
@@ -118,8 +127,8 @@ export async function captureTargets(
     .filter((tool) => allowed.has(tool.name))
     .map((tool) =>
       tool.name === 'run_routine'
-        ? recordSetup(tool, targets, captured, setup, () => {
-            resumePoint = undefined;
+        ? recordSetup(tool, targets, captured, setup, (routineId) => {
+            if (resumePoint && routineId === resumePoint.target.capture.routineId) resumePoint = undefined;
           })
         : tool,
     );
@@ -127,7 +136,7 @@ export async function captureTargets(
     {
       name: 'replay_issue_steps',
       description:
-        'Replay the target steps after the routine. On an API target, if a read fails while an asynchronous prerequisite is incomplete, or if the final safe read succeeds before an asynchronous task finishes, wait and call again with resume=true to repeat from that read without resubmitting earlier writes.',
+        'Replay the target steps after the routine. On an API target, if a read fails while an asynchronous prerequisite is incomplete or an event moved past its window, wait or recover the missing capture with a wider read/routine and call again with resume=true to continue without resubmitting earlier writes. If the final safe read succeeds before an asynchronous task finishes, call again with resume=true to refresh it.',
       inputSchema: schema({ ...targetSchema, resume: { type: 'boolean' } }, ['target']),
       async run(input) {
         const target = selected(input);
@@ -140,17 +149,37 @@ export async function captureTargets(
               ...response('No current resumable API read for this target. Replay its flow first.'),
               isError: true,
             };
-          start = resumePoint.index;
+          const capturesRecovered =
+            resumePoint.failed &&
+            resumePoint.requiredCaptures.length > 0 &&
+            resumePoint.requiredCaptures.every(
+              ([name, priorRevision]) => session.vars.has(name) && session.vars.captureRevision(name) > priorRevision,
+            ) &&
+            resumePoint.index + 1 < target.steps.length;
+          start = capturesRecovered ? resumePoint.index + 1 : resumePoint.index;
         }
         resumePoint = undefined;
         const result = await replaySteps(session, target.steps.slice(start), { captureDependenciesOnly: api });
         if (!result.ok) {
           const index = start + (result.failedStep ?? 0);
           const failed = target.steps[index];
-          if (api && isSafeApiRead(failed)) resumePoint = { target, index, controlVersion: driver.controlVersion };
+          if (api && isSafeApiRead(failed)) {
+            const required = captureDependencies(target.steps)[index];
+            const requiredCaptures: Array<[string, number]> =
+              required?.kind === 'request'
+                ? Object.keys(required.capture ?? {}).map((name) => [name, session.vars.captureRevision(name)])
+                : [];
+            resumePoint = {
+              target,
+              index,
+              controlVersion: driver.controlVersion,
+              failed: true,
+              requiredCaptures,
+            };
+          }
           return {
             ...response(
-              `Issue steps failed at ${index}: ${result.error}${resumePoint ? '. After the prerequisite completes, use resume=true to retry this read without repeating earlier requests.' : ''}`,
+              `Issue steps failed at ${index}: ${result.error}${resumePoint ? '. After the prerequisite completes (or after recovering the missing capture via a wider read), use resume=true to continue without repeating earlier requests.' : ''}`,
             ),
             isError: true,
           };
@@ -159,7 +188,13 @@ export async function captureTargets(
         const lastIndex = target.steps.length - 1;
         const refreshIndex = api && isSafeApiRead(target.steps[lastIndex]) ? lastIndex : undefined;
         if (refreshIndex !== undefined)
-          resumePoint = { target, index: refreshIndex, controlVersion: driver.controlVersion };
+          resumePoint = {
+            target,
+            index: refreshIndex,
+            controlVersion: driver.controlVersion,
+            failed: false,
+            requiredCaptures: [],
+          };
         const observation = await driver.observe();
         const file = await session.capture(observation, `retest-steps-${input.target}`);
         const { capture } = observation;
