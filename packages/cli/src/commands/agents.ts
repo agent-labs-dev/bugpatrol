@@ -315,16 +315,9 @@ export async function runAgentCommand(
   if (command === 'judge') {
     // Every recent explorer session with candidates, not only the newest one:
     // the lesson pass after an explore is also an explorer session, with no
-    // candidates. The judge skips the candidates that it already decided.
-    const recent = (await workspace.listSessions())
-      .filter(
-        (item) =>
-          item.role === 'explorer' &&
-          item.profile === workspace.profile &&
-          item.candidates > 0 &&
-          item.status !== 'running',
-      )
-      .slice(0, 5);
+    // candidates, and reading all sessions prevents empty/judge/retest folders
+    // from crowding out real explorer sessions past the default 20-session cap.
+    const recent = recentCandidateSessions(await workspace.listSessions(Infinity), workspace.profile);
     // A session that tested another commit may hold findings that this one fixed: --session judges it anyway.
     const revision = await sessionRevision(root, config);
     const stale = staleSessions(recent, revision);
@@ -485,6 +478,23 @@ export async function runAgentCommand(
       process.off('SIGTERM', onSignal);
     }
   }
+}
+
+/**
+ * Recent finished explorer sessions for `profile` that recorded at least one
+ * candidate. Pass the full session list (`listSessions(Infinity)`) so empty
+ * reflection, judge, retest, or replay sessions cannot crowd out real explorer
+ * sessions behind the default 20-session window.
+ */
+export function recentCandidateSessions<
+  T extends { role: string; profile?: string | undefined; candidates: number; status: string },
+>(sessions: readonly T[], profile: string | undefined, limit = 5): T[] {
+  return sessions
+    .filter(
+      (item) =>
+        item.role === 'explorer' && item.profile === profile && item.candidates > 0 && item.status !== 'running',
+    )
+    .slice(0, limit);
 }
 
 /**
