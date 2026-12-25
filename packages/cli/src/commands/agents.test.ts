@@ -1,9 +1,11 @@
 import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Workspace } from '@bugpatrol/agents';
 import { parseConfig } from '@bugpatrol/core';
 import { describe, expect, it } from 'vitest';
-import { parseAgentFlags, preflight, staleSessions } from './agents.js';
+import { parseAgentFlags, preflight, recentCandidateSessions, staleSessions } from './agents.js';
 
 describe('preflight', () => {
   const bin = mkdtempSync(join(tmpdir(), 'bugpatrol-bin-'));
@@ -97,5 +99,24 @@ describe('judge session selection', () => {
   it('judges every session of an app that has no revision at all', () => {
     const sessions = [{ id: 'same', revision: 'abc' }, { id: 'unknown' }];
     expect(staleSessions(sessions, null)).toEqual([]);
+  });
+
+  it('finds candidate-bearing explorer sessions behind more than 20 empty reflection or judge sessions', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'bugpatrol-judge-sessions-'));
+    try {
+      const workspace = new Workspace(root);
+      const real = await workspace.startSession('explorer', 'abc1234');
+      await workspace.endSession(real.id, { status: 'finished', candidates: 3 });
+      // Simulate reflection passes (role: 'explorer', candidates: 0) and judge runs created after the real explore.
+      for (let i = 0; i < 22; i++) {
+        const empty = await workspace.startSession(i % 2 === 0 ? 'explorer' : 'judge');
+        await workspace.endSession(empty.id, { status: 'finished', candidates: 0 });
+      }
+      expect(recentCandidateSessions(await workspace.listSessions(), workspace.profile)).toEqual([]);
+      const found = recentCandidateSessions(await workspace.listSessions(Infinity), workspace.profile);
+      expect(found.map((item) => item.id)).toEqual([real.id]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
