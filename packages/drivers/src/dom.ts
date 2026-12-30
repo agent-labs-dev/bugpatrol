@@ -67,48 +67,67 @@ export async function observeDom(page: Page): Promise<UiElement[]> {
       node: Node,
       owner: Element,
       visited: Set<Element>,
-      allowHidden = false,
-      visibilityHidden = false,
+      opts: {
+        referencedRoot?: boolean;
+        inHiddenRoot?: boolean;
+        inLabelledBy?: boolean;
+        visibilityHidden?: boolean;
+      } = {},
     ): string => {
-      if (node.nodeType === Node.TEXT_NODE) return visibilityHidden ? '' : (node.textContent ?? '');
+      if (node.nodeType === Node.TEXT_NODE) return opts.visibilityHidden ? '' : (node.textContent ?? '');
       if (!(node instanceof Element)) return '';
       if (node === owner || visited.has(node) || SKIP_TEXT_TAGS.has(node.tagName)) return '';
       const style = getComputedStyle(node);
-      if (
-        !allowHidden &&
-        (node.hasAttribute('hidden') || node.getAttribute('aria-hidden') === 'true' || style.display === 'none')
-      ) {
+      const hiddenSubtree =
+        node.hasAttribute('hidden') || node.getAttribute('aria-hidden') === 'true' || style.display === 'none';
+      const selfHidden =
+        hiddenSubtree || style.visibility === 'hidden' || !node.checkVisibility({ visibilityProperty: true });
+      const inHiddenRoot = opts.referencedRoot ? selfHidden : Boolean(opts.inHiddenRoot);
+      if (!inHiddenRoot && hiddenSubtree) {
         return '';
       }
-      const nextVisibilityHidden = allowHidden ? false : style.visibility === 'hidden';
+      const nextVisibilityHidden = inHiddenRoot ? false : style.visibility === 'hidden';
       visited.add(node);
       let chunk = '';
-      const ariaLabel = trim(node.getAttribute('aria-label'));
-      if (ariaLabel && !nextVisibilityHidden) {
-        chunk = ariaLabel;
-      } else {
-        const labelledByIds = !nextVisibilityHidden ? node.getAttribute('aria-labelledby') : null;
+      if (!nextVisibilityHidden && !opts.inLabelledBy) {
+        const labelledByIds = node.getAttribute('aria-labelledby');
         if (labelledByIds) {
           const ref = trim(
             labelledByIds
               .split(/\s+/)
               .map((id) => {
                 const target = document.getElementById(id);
-                return target ? accessibleText(target, owner, new Set(visited), true, false) : '';
+                return target
+                  ? accessibleText(target, owner, new Set(visited), { referencedRoot: true, inLabelledBy: true })
+                  : '';
               })
               .join(' '),
           );
           if (ref) chunk = ref;
         }
-        if (!chunk) {
-          if (node instanceof HTMLImageElement && node.hasAttribute('alt') && !nextVisibilityHidden) {
-            chunk = node.alt;
-          } else {
-            chunk = Array.from(node.childNodes)
-              .map((child) => accessibleText(child, owner, visited, allowHidden, nextVisibilityHidden))
-              .join('');
-          }
+      }
+      if (!chunk && !nextVisibilityHidden) {
+        const ariaLabel = trim(node.getAttribute('aria-label'));
+        if (ariaLabel) chunk = ariaLabel;
+      }
+      if (!chunk) {
+        if (node instanceof HTMLImageElement && node.hasAttribute('alt') && !nextVisibilityHidden) {
+          chunk = node.alt;
+        } else {
+          chunk = Array.from(node.childNodes)
+            .map((child) =>
+              accessibleText(child, owner, visited, {
+                inHiddenRoot,
+                inLabelledBy: opts.inLabelledBy,
+                visibilityHidden: nextVisibilityHidden,
+              }),
+            )
+            .join('');
         }
+      }
+      if (!chunk && !nextVisibilityHidden) {
+        const title = trim(node.getAttribute('title'));
+        if (title) chunk = title;
       }
       const isInline =
         style.display === 'inline' || style.display === 'contents' || style.display.startsWith('inline-');
@@ -203,7 +222,7 @@ export async function observeDom(page: Page): Promise<UiElement[]> {
       const associated = isControl
         ? trim(
             Array.from(element.labels ?? [])
-              .map((label) => accessibleText(label, element, new Set()))
+              .map((label) => accessibleText(label, element, new Set(), { referencedRoot: true }))
               .join(' '),
           )
         : '';

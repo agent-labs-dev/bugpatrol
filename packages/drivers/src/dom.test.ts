@@ -74,6 +74,14 @@ describe('DOM driver', () => {
         <button id="ambient-screen" type="button" role="switch" aria-checked="true"></button>
         <label for="hidden-desc-btn">System audio<span hidden> Hidden description</span><span aria-hidden="true"> Decorative</span></label>
         <button id="hidden-desc-btn" type="button" role="switch" aria-checked="true"></button>
+        <label for="hidden-label-btn" hidden>Hidden label mic</label>
+        <button id="hidden-label-btn" type="button" role="switch" aria-checked="true"></button>
+        <span id="help-both-name">Help for Display</span>
+        <label for="both-attrs-btn">Display <button type="button" aria-label="Help" aria-labelledby="help-both-name">?</button></label>
+        <button id="both-attrs-btn" type="button" role="switch" aria-checked="true"></button>
+        <span id="help-visible-ref">Help<span hidden> obsolete</span></span>
+        <label for="visible-ref-btn">Audio <button type="button" aria-labelledby="help-visible-ref">?</button></label>
+        <button id="visible-ref-btn" type="button" role="switch" aria-checked="true"></button>
         <label>First field <input id="first-field"> <button id="clear-field" type="button">Clear</button></label>
         <label for="blank-label-btn">   </label><button id="blank-label-btn" type="button">Fallback name</button>
         <label>Hidden trigger <button id="hidden-btn" type="button" hidden></button></label>
@@ -127,6 +135,30 @@ describe('DOM driver', () => {
         interactive: true,
       });
       expect(await labelPage.getByRole('switch', { name: 'System audio', exact: true }).count()).toBe(1);
+
+      expect(elements.find((element) => element.selector === '#hidden-label-btn')).toMatchObject({
+        role: 'switch',
+        name: 'Hidden label mic',
+        checked: true,
+        interactive: true,
+      });
+      expect(await labelPage.getByRole('switch', { name: 'Hidden label mic', exact: true }).count()).toBe(1);
+
+      expect(elements.find((element) => element.selector === '#both-attrs-btn')).toMatchObject({
+        role: 'switch',
+        name: 'Display Help for Display',
+        checked: true,
+        interactive: true,
+      });
+      expect(await labelPage.getByRole('switch', { name: 'Display Help for Display', exact: true }).count()).toBe(1);
+
+      expect(elements.find((element) => element.selector === '#visible-ref-btn')).toMatchObject({
+        role: 'switch',
+        name: 'Audio Help',
+        checked: true,
+        interactive: true,
+      });
+      expect(await labelPage.getByRole('switch', { name: 'Audio Help', exact: true }).count()).toBe(1);
 
       expect(elements.find((element) => element.selector === '#clear-field')).toMatchObject({
         role: 'button',
