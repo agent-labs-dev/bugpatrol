@@ -212,6 +212,85 @@ describe('DOM driver', () => {
     }
   });
 
+  it.each([
+    ['output', '<label>Total <output id="total">42</output></label>', 'Total 42'],
+    [
+      'progress',
+      '<label>Upload progress <progress id="upload" value="3" max="10"></progress></label>',
+      'Upload progress',
+    ],
+    ['meter', '<label>Disk level <meter id="disk" value="3" max="5"></meter></label>', 'Disk level'],
+  ] as const)('keeps a label wrapping a visible %s element', async (tag, html, expectedName) => {
+    const labelPage = await context.newPage();
+    try {
+      await labelPage.setContent(`
+        ${html}
+        <label>Hidden ${tag} <${tag} style="display:none">${tag === 'output' ? '7' : ''}</${tag}></label>
+        <label for="linked-${tag}">Linked ${tag}</label>
+        <${tag} id="linked-${tag}">${tag === 'output' ? '9' : ''}</${tag}>
+      `);
+      const elements = await observeDom(labelPage);
+
+      expect(elements.find((element) => element.name === expectedName)).toMatchObject({
+        role: 'label',
+        interactive: false,
+      });
+      expect(elements.find((element) => element.name === `Hidden ${tag}`)).toMatchObject({
+        role: 'label',
+        interactive: false,
+      });
+      expect(elements.find((element) => element.name === `Linked ${tag}`)).toMatchObject({
+        role: 'label',
+        interactive: false,
+      });
+    } finally {
+      await labelPage.close();
+    }
+  });
+
+  it('preserves hidden descendants in content-visibility:hidden and visibility:collapse naming roots', async () => {
+    const hiddenRootPage = await context.newPage();
+    try {
+      await hiddenRootPage.setContent(`
+        <div style="content-visibility:hidden">
+          <label for="cv-label-btn">Microphone<span hidden> obsolete</span></label>
+          <span id="cv-ref">Help<span hidden> obsolete</span></span>
+        </div>
+        <button id="cv-label-btn" type="button" role="switch" aria-checked="true"></button>
+        <label for="cv-ref-btn">Audio <button type="button" aria-labelledby="cv-ref">?</button></label>
+        <button id="cv-ref-btn" type="button" role="switch" aria-checked="true"></button>
+
+        <label for="cv-self-btn" style="content-visibility:hidden">Direct<span hidden> obsolete</span></label>
+        <button id="cv-self-btn" type="button" role="switch" aria-checked="true"></button>
+
+        <label for="vc-label-btn" style="visibility:collapse">Speaker<span hidden> obsolete</span></label>
+        <button id="vc-label-btn" type="button" role="switch" aria-checked="true"></button>
+
+        <span id="vc-ref" style="visibility:collapse">Guide<span hidden> obsolete</span></span>
+        <label for="vc-ref-btn">Video <button type="button" aria-labelledby="vc-ref">?</button></label>
+        <button id="vc-ref-btn" type="button" role="switch" aria-checked="true"></button>
+
+        <label for="vc-desc-btn">Alerts<span style="visibility:collapse"> collapsed</span></label>
+        <button id="vc-desc-btn" type="button" role="switch" aria-checked="true"></button>
+      `);
+      const elements = await observeDom(hiddenRootPage);
+
+      for (const [selector, expected] of [
+        ['#cv-label-btn', 'Microphone obsolete'],
+        ['#cv-ref-btn', 'Audio Help obsolete'],
+        ['#cv-self-btn', 'Direct'],
+        ['#vc-label-btn', 'Speaker obsolete'],
+        ['#vc-ref-btn', 'Video Guide obsolete'],
+        ['#vc-desc-btn', 'Alerts'],
+      ] as const) {
+        expect(await hiddenRootPage.getByRole('switch', { name: expected, exact: true }).count()).toBe(1);
+        expect(elements.find((element) => element.selector === selector)?.name).toBe(expected);
+      }
+    } finally {
+      await hiddenRootPage.close();
+    }
+  });
+
   it('reads computed accessible names and plain text without exposing hidden text', async () => {
     const snapshotPage = await context.newPage();
     try {

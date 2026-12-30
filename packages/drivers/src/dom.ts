@@ -66,10 +66,15 @@ export async function observeDom(page: Page): Promise<UiElement[]> {
     const isAccessibilityHidden = (el: Element): boolean => {
       for (let cur: Element | null = el; cur; ) {
         const cs = getComputedStyle(cur);
-        if (cur.hasAttribute('hidden') || cur.getAttribute('aria-hidden') === 'true' || cs.display === 'none') {
+        if (
+          cur.hasAttribute('hidden') ||
+          cur.getAttribute('aria-hidden') === 'true' ||
+          cs.display === 'none' ||
+          (cur !== el && cs.contentVisibility === 'hidden')
+        ) {
           return true;
         }
-        if (cur === el && cs.visibility === 'hidden') {
+        if (cur === el && (cs.visibility === 'hidden' || cs.visibility === 'collapse')) {
           return true;
         }
         const root = cur.getRootNode();
@@ -98,7 +103,9 @@ export async function observeDom(page: Page): Promise<UiElement[]> {
       if (!inHiddenRoot && hiddenSubtree) {
         return '';
       }
-      const nextVisibilityHidden = inHiddenRoot ? false : style.visibility === 'hidden';
+      const nextVisibilityHidden = inHiddenRoot
+        ? false
+        : style.visibility === 'hidden' || style.visibility === 'collapse';
       visited.add(node);
       let chunk = '';
       if (!nextVisibilityHidden && !opts.inLabelledBy) {
@@ -145,6 +152,13 @@ export async function observeDom(page: Page): Promise<UiElement[]> {
         style.display === 'inline' || style.display === 'contents' || style.display.startsWith('inline-');
       return !isInline && chunk ? ` ${chunk} ` : chunk;
     };
+    const isListedControl = (
+      el: Element | null,
+    ): el is HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement =>
+      el instanceof HTMLInputElement ||
+      el instanceof HTMLTextAreaElement ||
+      el instanceof HTMLSelectElement ||
+      el instanceof HTMLButtonElement;
     const implicitRole = (tag: string, type: string | undefined): string => {
       const roles: Record<string, string> = {
         a: 'link',
@@ -205,20 +219,22 @@ export async function observeDom(page: Page): Promise<UiElement[]> {
       const html = element as HTMLElement;
       const input = element as HTMLInputElement;
       const tag = element.tagName.toLowerCase();
+      let labelTarget: Element | null = null;
       if (tag === 'label') {
         // The control is listed in its place, unless the label stands in for
         // a hidden one, as a styled label does for a file input.
         const forId = element.getAttribute('for');
-        const control =
+        const candidate =
           (forId && document.getElementById(forId)) || (element instanceof HTMLLabelElement ? element.control : null);
-        if (control?.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
-          continue;
+        if (isListedControl(candidate)) {
+          labelTarget = candidate;
+          if (candidate.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
+            continue;
+          }
         }
       }
       const type = input.type?.toLowerCase();
-      const forControl =
-        tag === 'label' &&
-        (element.hasAttribute('for') || (element instanceof HTMLLabelElement && element.control !== null));
+      const forControl = tag === 'label' && labelTarget !== null;
       const interactive = !/^h[1-6]$/.test(tag) && (tag !== 'label' || forControl);
       const role = element.getAttribute('role') || implicitRole(tag, type);
       const labelledBy = element
@@ -226,12 +242,7 @@ export async function observeDom(page: Page): Promise<UiElement[]> {
         ?.split(/\s+/)
         .map((id) => document.getElementById(id)?.textContent ?? '')
         .join(' ');
-      const isControl =
-        element instanceof HTMLInputElement ||
-        element instanceof HTMLTextAreaElement ||
-        element instanceof HTMLSelectElement ||
-        element instanceof HTMLButtonElement;
-      const associated = isControl
+      const associated = isListedControl(element)
         ? trim(
             Array.from(element.labels ?? [])
               .map((label) => accessibleText(label, element, new Set(), { referencedRoot: true }))
