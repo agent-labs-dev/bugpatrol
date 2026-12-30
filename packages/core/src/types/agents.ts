@@ -476,6 +476,7 @@ export type FixAttemptOutcome =
   | 'no-change'
   | 'declined'
   | 'verify-failed'
+  | 'verify-timeout'
   | 'error'
   | 'timeout'
   | 'abandoned';
@@ -490,7 +491,7 @@ export type FixAttempt = {
   /** The fixer's summary, or why the attempt was rejected. */
   reason?: string;
   diffStat?: string;
-  /** The end of the verify command's output, when it failed. */
+  /** The end of the verify command's output, when it failed or timed out. */
   verifyOutput?: string;
   costUsd?: number;
   sessionId?: string;

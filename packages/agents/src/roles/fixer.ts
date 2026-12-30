@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { lstat, mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
@@ -20,6 +20,91 @@ import type { RoleOutcome, Runtime, Tool } from '../types.js';
 import { lessonsFor, type Workspace } from '../workspace.js';
 
 const exec = promisify(execFile);
+const VERIFY_OUTPUT_MAX = 64 * 1024;
+
+const verifyDuration = (ms: number) =>
+  ms === 60_000
+    ? '1 minute'
+    : ms % 60_000 === 0
+      ? `${ms / 60_000} minutes`
+      : ms === 1000
+        ? '1 second'
+        : ms % 1000 === 0
+          ? `${ms / 1000} seconds`
+          : `${ms} ms`;
+
+export type VerifyResult =
+  | { ok: true }
+  | { ok: false; outcome: 'verify-failed' | 'verify-timeout'; reason: string; output: string };
+
+/**
+ * Run `agents.fixer.verify` in its own process group so a timeout stops the
+ * whole command tree cleanly and reports `verify-timeout` with the configured
+ * limit instead of misreporting a failing check.
+ */
+export async function runVerifyCommand(command: string, cwd: string, timeoutMs: number): Promise<VerifyResult> {
+  const child = spawn('/bin/sh', ['-c', command], {
+    cwd,
+    detached: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let combined = '';
+  const append = (chunk: Buffer | string) => {
+    combined += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    if (combined.length > VERIFY_OUTPUT_MAX) combined = combined.slice(-VERIFY_OUTPUT_MAX);
+  };
+  child.stdout?.on('data', append);
+  child.stderr?.on('data', append);
+
+  let timedOut = false;
+  let killTimer: ReturnType<typeof setTimeout> | undefined;
+  const killGroup = (signal: NodeJS.Signals) => {
+    if (!child.pid) return;
+    try {
+      process.kill(-child.pid, signal);
+    } catch {
+      child.kill(signal);
+    }
+  };
+  const timer = setTimeout(() => {
+    timedOut = true;
+    killGroup('SIGTERM');
+    killTimer = setTimeout(() => killGroup('SIGKILL'), 5_000);
+    killTimer.unref();
+  }, timeoutMs);
+
+  try {
+    const { code, signal } = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+      (resolveExit, rejectExit) => {
+        child.once('error', rejectExit);
+        child.once('close', (exitCode, exitSignal) => resolveExit({ code: exitCode, signal: exitSignal }));
+      },
+    );
+    if (!timedOut && code === 0) return { ok: true };
+    const trimmed = combined.trim();
+    if (timedOut) {
+      const limit = verifyDuration(timeoutMs);
+      return {
+        ok: false,
+        outcome: 'verify-timeout',
+        reason: `The verify command timed out after ${limit} (${timeoutMs} ms).`,
+        output: trimmed.slice(-4000),
+      };
+    }
+    const fallback = signal ? `terminated by ${signal}` : `exited with code ${code ?? 'unknown'}`;
+    const text = trimmed || fallback;
+    const last = text.split('\n').at(-1) ?? fallback;
+    return {
+      ok: false,
+      outcome: 'verify-failed',
+      reason: `The verify command failed: ${last}`.slice(0, 500),
+      output: text.slice(-4000),
+    };
+  } finally {
+    clearTimeout(timer);
+    if (killTimer) clearTimeout(killTimer);
+  }
+}
 const ranks = {
   cosmetic: 0,
   minor: 1,
@@ -369,11 +454,12 @@ export async function runFixer(
     // A change that failed only the verify command is usually close: the
     // next attempt repairs it. Any other failure may have left a half-written
     // worktree, so the next attempt starts clean.
+    const lastOutcome = earlier.at(-1)?.outcome;
     const start: WorktreeStart = !existing
       ? 'clean'
       : !failed.has(issue.id)
         ? 'continue'
-        : earlier.at(-1)?.outcome === 'verify-failed'
+        : lastOutcome === 'verify-failed' || lastOutcome === 'verify-timeout'
           ? 'repair'
           : 'clean';
     if (existing && start === 'clean' && !currentFolder) {
@@ -484,29 +570,23 @@ export async function runFixer(
         await updateIssue(session, issue.id, { status: issue.status });
       } else {
         if (config.verify) {
-          try {
-            await exec('/bin/sh', ['-c', config.verify], {
-              cwd: worktree,
-              timeout: 300_000,
-              maxBuffer: 4 * 1024 * 1024,
-            });
-          } catch (error) {
-            const output = error as Error & { stdout?: string; stderr?: string };
-            const text = `${output.stdout ?? ''}${output.stderr ?? ''}`.trim() || output.message;
-            const last = text.split('\n').at(-1) ?? 'unknown error';
-            await session.workspace.upsertLessons([
-              {
-                role: 'fixer',
-                source: 'verify',
-                text: fitLesson(`The verify command failed with: ${last}. Run it before you finish.`),
-              },
-            ]);
-            attempt.outcome = 'verify-failed';
-            attempt.reason = `The verify command failed: ${last}`.slice(0, 500);
-            attempt.verifyOutput = text.slice(-4000);
-            throw new Error(`Verification failed: ${attempt.verifyOutput}`, {
-              cause: error,
-            });
+          const verified = await runVerifyCommand(config.verify, worktree, config.verifyTimeoutMs);
+          if (!verified.ok) {
+            attempt.outcome = verified.outcome;
+            attempt.reason = verified.reason;
+            if (verified.output) attempt.verifyOutput = verified.output;
+            if (verified.outcome === 'verify-failed') {
+              const last = verified.output.split('\n').at(-1) ?? 'unknown error';
+              await session.workspace.upsertLessons([
+                {
+                  role: 'fixer',
+                  source: 'verify',
+                  text: fitLesson(`The verify command failed with: ${last}. Run it before you finish.`),
+                },
+              ]);
+              throw new Error(`Verification failed: ${verified.output}`);
+            }
+            throw new Error(verified.reason);
           }
         }
         attempt.outcome = 'proposed';
@@ -650,7 +730,12 @@ async function attemptsPrompt(
     return `${attempt.n}. ${attempt.kind}, ${attempt.outcome ?? 'unfinished'}${reason ? `: ${reason}` : ''}${files ? ` (${files})` : ''}`;
   });
   const parts = [`\n\nEarlier fix attempts on this issue:\n${lines.join('\n')}`];
-  if (last.verifyOutput)
+  if (last.outcome === 'verify-timeout') {
+    const detail = last.verifyOutput ? ` Output before timeout:\n${last.verifyOutput}` : '';
+    parts.push(
+      `The last attempt's verify command \`${session.config.agents.fixer.verify ?? ''}\` timed out (${last.reason ?? 'time limit reached'}).${detail}`,
+    );
+  } else if (last.verifyOutput)
     parts.push(
       `The last attempt failed the verify command \`${session.config.agents.fixer.verify ?? ''}\` with:\n${last.verifyOutput}`,
     );

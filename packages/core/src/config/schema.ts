@@ -585,6 +585,8 @@ export const agentsSchema = z
         workspace: z.enum(['isolated', 'current']).default('isolated'),
         /** Run after the change; a non-zero exit marks the fix failed. */
         verify: z.string().optional(),
+        /** Time limit for `verify`, in milliseconds. */
+        verifyTimeoutMs: z.number().int().positive().default(300_000),
         /**
          * Fix attempts on one issue before the fixer gives up on it: first
          * fixes, reruns after a failure, and refixes. CI fixes have their own
