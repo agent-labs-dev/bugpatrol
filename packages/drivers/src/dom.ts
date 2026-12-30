@@ -63,6 +63,20 @@ export async function observeDom(page: Page): Promise<UiElement[]> {
 
     const trim = (value: string | null | undefined) => value?.trim().replace(/\s+/g, ' ') ?? '';
     const SKIP_TEXT_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
+    const isAccessibilityHidden = (el: Element): boolean => {
+      for (let cur: Element | null = el; cur; ) {
+        const cs = getComputedStyle(cur);
+        if (cur.hasAttribute('hidden') || cur.getAttribute('aria-hidden') === 'true' || cs.display === 'none') {
+          return true;
+        }
+        if (cur === el && cs.visibility === 'hidden') {
+          return true;
+        }
+        const root = cur.getRootNode();
+        cur = cur.assignedSlot ?? cur.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
+      }
+      return false;
+    };
     const accessibleText = (
       node: Node,
       owner: Element,
@@ -80,9 +94,7 @@ export async function observeDom(page: Page): Promise<UiElement[]> {
       const style = getComputedStyle(node);
       const hiddenSubtree =
         node.hasAttribute('hidden') || node.getAttribute('aria-hidden') === 'true' || style.display === 'none';
-      const selfHidden =
-        hiddenSubtree || style.visibility === 'hidden' || !node.checkVisibility({ visibilityProperty: true });
-      const inHiddenRoot = opts.referencedRoot ? selfHidden : Boolean(opts.inHiddenRoot);
+      const inHiddenRoot = opts.referencedRoot ? isAccessibilityHidden(node) : Boolean(opts.inHiddenRoot);
       if (!inHiddenRoot && hiddenSubtree) {
         return '';
       }
