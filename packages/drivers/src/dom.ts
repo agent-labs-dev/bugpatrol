@@ -62,6 +62,58 @@ export async function observeDom(page: Page): Promise<UiElement[]> {
     };
 
     const trim = (value: string | null | undefined) => value?.trim().replace(/\s+/g, ' ') ?? '';
+    const SKIP_TEXT_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
+    const accessibleText = (
+      node: Node,
+      owner: Element,
+      visited: Set<Element>,
+      allowHidden = false,
+      visibilityHidden = false,
+    ): string => {
+      if (node.nodeType === Node.TEXT_NODE) return visibilityHidden ? '' : (node.textContent ?? '');
+      if (!(node instanceof Element)) return '';
+      if (node === owner || visited.has(node) || SKIP_TEXT_TAGS.has(node.tagName)) return '';
+      const style = getComputedStyle(node);
+      if (
+        !allowHidden &&
+        (node.hasAttribute('hidden') || node.getAttribute('aria-hidden') === 'true' || style.display === 'none')
+      ) {
+        return '';
+      }
+      const nextVisibilityHidden = allowHidden ? false : style.visibility === 'hidden';
+      visited.add(node);
+      let chunk = '';
+      const ariaLabel = trim(node.getAttribute('aria-label'));
+      if (ariaLabel && !nextVisibilityHidden) {
+        chunk = ariaLabel;
+      } else {
+        const labelledByIds = !nextVisibilityHidden ? node.getAttribute('aria-labelledby') : null;
+        if (labelledByIds) {
+          const ref = trim(
+            labelledByIds
+              .split(/\s+/)
+              .map((id) => {
+                const target = document.getElementById(id);
+                return target ? accessibleText(target, owner, new Set(visited), true, false) : '';
+              })
+              .join(' '),
+          );
+          if (ref) chunk = ref;
+        }
+        if (!chunk) {
+          if (node instanceof HTMLImageElement && node.hasAttribute('alt') && !nextVisibilityHidden) {
+            chunk = node.alt;
+          } else {
+            chunk = Array.from(node.childNodes)
+              .map((child) => accessibleText(child, owner, visited, allowHidden, nextVisibilityHidden))
+              .join('');
+          }
+        }
+      }
+      const isInline =
+        style.display === 'inline' || style.display === 'contents' || style.display.startsWith('inline-');
+      return !isInline && chunk ? ` ${chunk} ` : chunk;
+    };
     const implicitRole = (tag: string, type: string | undefined): string => {
       const roles: Record<string, string> = {
         a: 'link',
@@ -151,7 +203,7 @@ export async function observeDom(page: Page): Promise<UiElement[]> {
       const associated = isControl
         ? trim(
             Array.from(element.labels ?? [])
-              .map((label) => label.textContent ?? '')
+              .map((label) => accessibleText(label, element, new Set()))
               .join(' '),
           )
         : '';

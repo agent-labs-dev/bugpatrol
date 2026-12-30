@@ -69,8 +69,11 @@ describe('DOM driver', () => {
         <label for="ambient-mic"><span>Microphone</span> <span>Hear through a microphone</span></label>
         <button id="ambient-mic" type="button" role="switch" aria-checked="true"></button>
         <label>Camera <button id="ambient-camera" type="button" role="switch" aria-checked="false"></button></label>
+        <label>Wrapped state <button id="wrapped-state" type="button">On</button></label>
         <label for="ambient-screen">Screen <button id="screen-help" type="button" aria-label="Help for Screen">?</button></label>
         <button id="ambient-screen" type="button" role="switch" aria-checked="true"></button>
+        <label for="hidden-desc-btn">System audio<span hidden> Hidden description</span><span aria-hidden="true"> Decorative</span></label>
+        <button id="hidden-desc-btn" type="button" role="switch" aria-checked="true"></button>
         <label>First field <input id="first-field"> <button id="clear-field" type="button">Clear</button></label>
         <label for="blank-label-btn">   </label><button id="blank-label-btn" type="button">Fallback name</button>
         <label>Hidden trigger <button id="hidden-btn" type="button" hidden></button></label>
@@ -83,6 +86,9 @@ describe('DOM driver', () => {
         checked: true,
         interactive: true,
       });
+      expect(
+        await labelPage.getByRole('switch', { name: 'Microphone Hear through a microphone', exact: true }).count(),
+      ).toBe(1);
       expect(elements.filter((element) => element.name.includes('Microphone'))).toHaveLength(1);
 
       expect(elements.find((element) => element.selector === '#ambient-camera')).toMatchObject({
@@ -91,19 +97,36 @@ describe('DOM driver', () => {
         checked: false,
         interactive: true,
       });
+      expect(await labelPage.getByRole('switch', { name: 'Camera', exact: true }).count()).toBe(1);
       expect(elements.filter((element) => element.name === 'Camera')).toHaveLength(1);
+
+      expect(elements.find((element) => element.selector === '#wrapped-state')).toMatchObject({
+        role: 'button',
+        name: 'Wrapped state',
+        interactive: true,
+      });
+      expect(await labelPage.getByRole('button', { name: 'Wrapped state', exact: true }).count()).toBe(1);
 
       expect(elements.find((element) => element.selector === '#ambient-screen')).toMatchObject({
         role: 'switch',
-        name: 'Screen ?',
+        name: 'Screen Help for Screen',
         checked: true,
         interactive: true,
       });
+      expect(await labelPage.getByRole('switch', { name: 'Screen Help for Screen', exact: true }).count()).toBe(1);
       expect(elements.find((element) => element.selector === '#screen-help')).toMatchObject({
         role: 'button',
         name: 'Help for Screen',
         interactive: true,
       });
+
+      expect(elements.find((element) => element.selector === '#hidden-desc-btn')).toMatchObject({
+        role: 'switch',
+        name: 'System audio',
+        checked: true,
+        interactive: true,
+      });
+      expect(await labelPage.getByRole('switch', { name: 'System audio', exact: true }).count()).toBe(1);
 
       expect(elements.find((element) => element.selector === '#clear-field')).toMatchObject({
         role: 'button',
