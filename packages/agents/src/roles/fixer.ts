@@ -21,6 +21,7 @@ import { lessonsFor, type Workspace } from '../workspace.js';
 
 const exec = promisify(execFile);
 const VERIFY_OUTPUT_MAX = 64 * 1024;
+const VERIFY_KILL_GRACE_MS = 5_000;
 
 const verifyDuration = (ms: number) =>
   ms === 60_000
@@ -32,6 +33,15 @@ const verifyDuration = (ms: number) =>
         : ms % 1000 === 0
           ? `${ms / 1000} seconds`
           : `${ms} ms`;
+
+const groupAlive = (pid: number): boolean => {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+};
 
 export type VerifyResult =
   | { ok: true }
@@ -57,6 +67,7 @@ export async function runVerifyCommand(command: string, cwd: string, timeoutMs: 
   child.stderr?.on('data', append);
 
   let timedOut = false;
+  let killDeadline = 0;
   let killTimer: ReturnType<typeof setTimeout> | undefined;
   const killGroup = (signal: NodeJS.Signals) => {
     if (!child.pid) return;
@@ -68,8 +79,9 @@ export async function runVerifyCommand(command: string, cwd: string, timeoutMs: 
   };
   const timer = setTimeout(() => {
     timedOut = true;
+    killDeadline = Date.now() + VERIFY_KILL_GRACE_MS;
     killGroup('SIGTERM');
-    killTimer = setTimeout(() => killGroup('SIGKILL'), 5_000);
+    killTimer = setTimeout(() => killGroup('SIGKILL'), VERIFY_KILL_GRACE_MS);
     killTimer.unref();
   }, timeoutMs);
 
@@ -83,6 +95,20 @@ export async function runVerifyCommand(command: string, cwd: string, timeoutMs: 
     if (!timedOut && code === 0) return { ok: true };
     const trimmed = combined.trim();
     if (timedOut) {
+      if (child.pid && groupAlive(child.pid)) {
+        const waitMs = Math.max(0, killDeadline - Date.now());
+        const deadline = Date.now() + waitMs;
+        while (groupAlive(child.pid) && Date.now() < deadline) {
+          await new Promise((done) => setTimeout(done, 50));
+        }
+        if (groupAlive(child.pid)) {
+          killGroup('SIGKILL');
+          const sigkillDeadline = Date.now() + 1_000;
+          while (groupAlive(child.pid) && Date.now() < sigkillDeadline) {
+            await new Promise((done) => setTimeout(done, 25));
+          }
+        }
+      }
       const limit = verifyDuration(timeoutMs);
       return {
         ok: false,
