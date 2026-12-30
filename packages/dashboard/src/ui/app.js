@@ -1569,6 +1569,7 @@ const ATTEMPT_OUTCOMES = {
   'no-change': ['No change', 'warn'],
   declined: ['Declined', 'warn'],
   'verify-failed': ['Verify failed', 'fail'],
+  'verify-timeout': ['Verify timed out', 'fail'],
   error: ['Error', 'fail'],
   timeout: ['Timed out', 'fail'],
   abandoned: ['Abandoned', 'fail'],

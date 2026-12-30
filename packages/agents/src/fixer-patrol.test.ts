@@ -339,6 +339,83 @@ describe('fix attempts', () => {
       const diff = await readFile(paths.fixAttemptDiff(f.root, 'fix_iss_1', 1), 'utf8');
       expect(diff).toContain('-broken');
       expect(diff).toContain('+fixd');
+      expect((await f.workspace.readMemory()).lessons).toContainEqual(
+        expect.objectContaining({
+          role: 'fixer',
+          source: 'verify',
+          text: expect.stringContaining('error TS2304'),
+        }),
+      );
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+
+  it('records verify-timeout with the configured limit and saves no lesson when verify times out', async () => {
+    const f = await repoFixture();
+    try {
+      const runtime: Runtime = {
+        label: 'cli:fake',
+        async run(task) {
+          await writeFile(join(task.workdir!, 'app.txt'), 'fixed\n');
+          return { stop: 'done', steps: 1, costUsd: 0.25, summary: 'Fixed' };
+        },
+      };
+      const config = parseConfig({
+        ...f.config,
+        agents: {
+          ...f.config.agents,
+          fixer: {
+            ...f.config.agents.fixer,
+            verify: 'echo "starting suite"; sleep 10',
+            verifyTimeoutMs: 150,
+          },
+        },
+      });
+      expect(config.agents.fixer.verifyTimeoutMs).toBe(150);
+      const session = new AgentSession(f.root, config, new Vars(), f.session.sessionId, 'fixer');
+      const [proposal] = await runFixer(session, runtime);
+      expect(proposal?.status).toBe('failed');
+      expect(proposal?.error).toContain('150 ms');
+      const fix = (await f.workspace.readFix('fix_iss_1'))!;
+      expect(fix.attempts).toMatchObject([
+        {
+          n: 1,
+          kind: 'first',
+          outcome: 'verify-timeout',
+          reason: expect.stringContaining('150 ms'),
+          verifyOutput: expect.stringContaining('starting suite'),
+        },
+      ]);
+      expect((await f.workspace.readMemory()).lessons.filter((lesson) => lesson.source === 'verify')).toEqual([]);
+
+      // Rerunning with a higher limit keeps the worktree change and notes the timeout rather than a failed check.
+      const prompts: string[] = [];
+      const rerunRuntime: Runtime = {
+        label: 'cli:fake',
+        async run(task) {
+          prompts.push(task.prompt);
+          expect(await readFile(join(task.workdir!, 'app.txt'), 'utf8')).toBe('fixed\n');
+          return { stop: 'done', steps: 1, costUsd: 0, summary: 'Confirmed fix' };
+        },
+      };
+      const relaxedConfig = parseConfig({
+        ...f.config,
+        agents: {
+          ...f.config.agents,
+          fixer: {
+            ...f.config.agents.fixer,
+            verify: 'grep -q "^fixed$" app.txt',
+          },
+        },
+      });
+      expect(relaxedConfig.agents.fixer.verifyTimeoutMs).toBe(300_000);
+      const relaxedSession = new AgentSession(f.root, relaxedConfig, new Vars(), f.session.sessionId, 'fixer');
+      const [rerun] = await runFixer(relaxedSession, rerunRuntime);
+      expect(rerun?.status).toBe('retesting');
+      expect(prompts[0]).toContain('1. first, verify-timeout');
+      expect(prompts[0]).toContain('timed out');
+      expect(prompts[0]).not.toContain('failed the verify command');
     } finally {
       await rm(f.root, { recursive: true, force: true });
     }

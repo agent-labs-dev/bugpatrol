@@ -10,7 +10,7 @@ import { AgentSession } from '../session.js';
 import { lessonTools } from '../tools/memory.js';
 import { Vars } from '../vars.js';
 import { lessonsFor, Workspace } from '../workspace.js';
-import { closeAttempt, commitFix, finishTool, modelTools } from './fixer.js';
+import { closeAttempt, commitFix, finishTool, modelTools, runVerifyCommand } from './fixer.js';
 
 const git = async (cwd: string, ...args: string[]) =>
   (await promisify(execFile)('git', args, { cwd, maxBuffer: 16 * 1024 * 1024 })).stdout.trim();
@@ -285,17 +285,13 @@ async function fixCi(
       return false;
     }
     if (fixer.verify) {
-      try {
-        await promisify(execFile)('/bin/sh', ['-c', fixer.verify], {
-          cwd: fix.worktree,
-          timeout: 300_000,
-          maxBuffer: 4 * 1024 * 1024,
-        });
-      } catch (error) {
-        const output = error as Error & { stdout?: string; stderr?: string };
-        attempt.outcome = 'verify-failed';
-        attempt.verifyOutput = (`${output.stdout ?? ''}${output.stderr ?? ''}`.trim() || output.message).slice(-4000);
-        throw error;
+      const verified = await runVerifyCommand(fixer.verify, fix.worktree, fixer.verifyTimeoutMs);
+      if (!verified.ok) {
+        attempt.outcome = verified.outcome;
+        if (verified.output) attempt.verifyOutput = verified.output;
+        throw new Error(
+          verified.outcome === 'verify-timeout' ? verified.reason : `Verification failed: ${verified.output}`,
+        );
       }
     }
     await git(fix.worktree, 'add', '-A');
