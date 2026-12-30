@@ -126,13 +126,16 @@ export async function observeDom(page: Page): Promise<UiElement[]> {
         // The control is listed in its place, unless the label stands in for
         // a hidden one, as a styled label does for a file input.
         const forId = element.getAttribute('for');
-        const control = (forId && document.getElementById(forId)) || element.querySelector('input,select,textarea');
+        const control =
+          (forId && document.getElementById(forId)) || (element instanceof HTMLLabelElement ? element.control : null);
         if (control?.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
           continue;
         }
       }
       const type = input.type?.toLowerCase();
-      const forControl = tag === 'label' && element.matches('label[for], label:has(input,select,textarea)');
+      const forControl =
+        tag === 'label' &&
+        (element.hasAttribute('for') || (element instanceof HTMLLabelElement && element.control !== null));
       const interactive = !/^h[1-6]$/.test(tag) && (tag !== 'label' || forControl);
       const role = element.getAttribute('role') || implicitRole(tag, type);
       const labelledBy = element
@@ -143,11 +146,14 @@ export async function observeDom(page: Page): Promise<UiElement[]> {
       const isControl =
         element instanceof HTMLInputElement ||
         element instanceof HTMLTextAreaElement ||
-        element instanceof HTMLSelectElement;
+        element instanceof HTMLSelectElement ||
+        element instanceof HTMLButtonElement;
       const associated = isControl
-        ? Array.from(element.labels ?? [])
-            .map((label) => label.textContent ?? '')
-            .join(' ')
+        ? trim(
+            Array.from(element.labels ?? [])
+              .map((label) => label.textContent ?? '')
+              .join(' '),
+          )
         : '';
       const text = trim(html.innerText || element.textContent);
       const name = trim(

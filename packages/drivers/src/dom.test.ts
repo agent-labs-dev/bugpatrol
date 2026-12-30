@@ -62,6 +62,70 @@ describe('DOM driver', () => {
     expect(long?.name.endsWith('Heard: done')).toBe(true);
   });
 
+  it('names buttons from associated labels via for or wrapping', async () => {
+    const labelPage = await context.newPage();
+    try {
+      await labelPage.setContent(`
+        <label for="ambient-mic"><span>Microphone</span> <span>Hear through a microphone</span></label>
+        <button id="ambient-mic" type="button" role="switch" aria-checked="true"></button>
+        <label>Camera <button id="ambient-camera" type="button" role="switch" aria-checked="false"></button></label>
+        <label for="ambient-screen">Screen <button id="screen-help" type="button" aria-label="Help for Screen">?</button></label>
+        <button id="ambient-screen" type="button" role="switch" aria-checked="true"></button>
+        <label>First field <input id="first-field"> <button id="clear-field" type="button">Clear</button></label>
+        <label for="blank-label-btn">   </label><button id="blank-label-btn" type="button">Fallback name</button>
+        <label>Hidden trigger <button id="hidden-btn" type="button" hidden></button></label>
+      `);
+      const elements = await observeDom(labelPage);
+
+      expect(elements.find((element) => element.selector === '#ambient-mic')).toMatchObject({
+        role: 'switch',
+        name: 'Microphone Hear through a microphone',
+        checked: true,
+        interactive: true,
+      });
+      expect(elements.filter((element) => element.name.includes('Microphone'))).toHaveLength(1);
+
+      expect(elements.find((element) => element.selector === '#ambient-camera')).toMatchObject({
+        role: 'switch',
+        name: 'Camera',
+        checked: false,
+        interactive: true,
+      });
+      expect(elements.filter((element) => element.name === 'Camera')).toHaveLength(1);
+
+      expect(elements.find((element) => element.selector === '#ambient-screen')).toMatchObject({
+        role: 'switch',
+        name: 'Screen ?',
+        checked: true,
+        interactive: true,
+      });
+      expect(elements.find((element) => element.selector === '#screen-help')).toMatchObject({
+        role: 'button',
+        name: 'Help for Screen',
+        interactive: true,
+      });
+
+      expect(elements.find((element) => element.selector === '#clear-field')).toMatchObject({
+        role: 'button',
+        name: 'Clear',
+        interactive: true,
+      });
+
+      expect(elements.find((element) => element.selector === '#blank-label-btn')).toMatchObject({
+        role: 'button',
+        name: 'Fallback name',
+        interactive: true,
+      });
+
+      expect(elements.find((element) => element.name === 'Hidden trigger')).toMatchObject({
+        role: 'label',
+        interactive: true,
+      });
+    } finally {
+      await labelPage.close();
+    }
+  });
+
   it('reads computed accessible names and plain text without exposing hidden text', async () => {
     const snapshotPage = await context.newPage();
     try {
