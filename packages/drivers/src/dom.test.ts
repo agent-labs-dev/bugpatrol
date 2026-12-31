@@ -62,6 +62,273 @@ describe('DOM driver', () => {
     expect(long?.name.endsWith('Heard: done')).toBe(true);
   });
 
+  it('names buttons from associated labels via for or wrapping', async () => {
+    const labelPage = await context.newPage();
+    try {
+      await labelPage.setContent(`
+        <label for="ambient-mic"><span>Microphone</span> <span>Hear through a microphone</span></label>
+        <button id="ambient-mic" type="button" role="switch" aria-checked="true"></button>
+        <label>Camera <button id="ambient-camera" type="button" role="switch" aria-checked="false"></button></label>
+        <label>Wrapped state <button id="wrapped-state" type="button">On</button></label>
+        <label for="ambient-screen">Screen <button id="screen-help" type="button" aria-label="Help for Screen">?</button></label>
+        <button id="ambient-screen" type="button" role="switch" aria-checked="true"></button>
+        <label for="hidden-desc-btn">System audio<span hidden> Hidden description</span><span aria-hidden="true"> Decorative</span></label>
+        <button id="hidden-desc-btn" type="button" role="switch" aria-checked="true"></button>
+        <label for="hidden-label-btn" hidden>Hidden label mic</label>
+        <button id="hidden-label-btn" type="button" role="switch" aria-checked="true"></button>
+        <span id="help-both-name">Help for Display</span>
+        <label for="both-attrs-btn">Display <button type="button" aria-label="Help" aria-labelledby="help-both-name">?</button></label>
+        <button id="both-attrs-btn" type="button" role="switch" aria-checked="true"></button>
+        <span id="help-visible-ref">Help<span hidden> obsolete</span></span>
+        <label for="visible-ref-btn">Audio <button type="button" aria-labelledby="help-visible-ref">?</button></label>
+        <button id="visible-ref-btn" type="button" role="switch" aria-checked="true"></button>
+        <label for="contents-label-btn" style="display:contents">Contents mic<span hidden> obsolete</span></label>
+        <button id="contents-label-btn" type="button" role="switch" aria-checked="true"></button>
+        <span id="help-contents-ref" style="display:contents">Help<span hidden> obsolete</span></span>
+        <label for="contents-ref-btn">Contents audio <button type="button" aria-labelledby="help-contents-ref">?</button></label>
+        <button id="contents-ref-btn" type="button" role="switch" aria-checked="true"></button>
+        <div style="display:none"><label for="ancestor-hidden-btn">Ancestor hidden</label></div>
+        <button id="ancestor-hidden-btn" type="button" role="switch" aria-checked="true"></button>
+        <label>First field <input id="first-field"> <button id="clear-field" type="button">Clear</button></label>
+        <label for="blank-label-btn">   </label><button id="blank-label-btn" type="button">Fallback name</button>
+        <label>Hidden trigger <button id="hidden-btn" type="button" hidden></button></label>
+      `);
+      const elements = await observeDom(labelPage);
+
+      expect(elements.find((element) => element.selector === '#ambient-mic')).toMatchObject({
+        role: 'switch',
+        name: 'Microphone Hear through a microphone',
+        checked: true,
+        interactive: true,
+      });
+      expect(
+        await labelPage.getByRole('switch', { name: 'Microphone Hear through a microphone', exact: true }).count(),
+      ).toBe(1);
+      expect(elements.filter((element) => element.name.includes('Microphone'))).toHaveLength(1);
+
+      expect(elements.find((element) => element.selector === '#ambient-camera')).toMatchObject({
+        role: 'switch',
+        name: 'Camera',
+        checked: false,
+        interactive: true,
+      });
+      expect(await labelPage.getByRole('switch', { name: 'Camera', exact: true }).count()).toBe(1);
+      expect(elements.filter((element) => element.name === 'Camera')).toHaveLength(1);
+
+      expect(elements.find((element) => element.selector === '#wrapped-state')).toMatchObject({
+        role: 'button',
+        name: 'Wrapped state',
+        interactive: true,
+      });
+      expect(await labelPage.getByRole('button', { name: 'Wrapped state', exact: true }).count()).toBe(1);
+
+      expect(elements.find((element) => element.selector === '#ambient-screen')).toMatchObject({
+        role: 'switch',
+        name: 'Screen Help for Screen',
+        checked: true,
+        interactive: true,
+      });
+      expect(await labelPage.getByRole('switch', { name: 'Screen Help for Screen', exact: true }).count()).toBe(1);
+      expect(elements.find((element) => element.selector === '#screen-help')).toMatchObject({
+        role: 'button',
+        name: 'Help for Screen',
+        interactive: true,
+      });
+
+      expect(elements.find((element) => element.selector === '#hidden-desc-btn')).toMatchObject({
+        role: 'switch',
+        name: 'System audio',
+        checked: true,
+        interactive: true,
+      });
+      expect(await labelPage.getByRole('switch', { name: 'System audio', exact: true }).count()).toBe(1);
+
+      expect(elements.find((element) => element.selector === '#hidden-label-btn')).toMatchObject({
+        role: 'switch',
+        name: 'Hidden label mic',
+        checked: true,
+        interactive: true,
+      });
+      expect(await labelPage.getByRole('switch', { name: 'Hidden label mic', exact: true }).count()).toBe(1);
+
+      expect(elements.find((element) => element.selector === '#both-attrs-btn')).toMatchObject({
+        role: 'switch',
+        name: 'Display Help for Display',
+        checked: true,
+        interactive: true,
+      });
+      expect(await labelPage.getByRole('switch', { name: 'Display Help for Display', exact: true }).count()).toBe(1);
+
+      expect(elements.find((element) => element.selector === '#visible-ref-btn')).toMatchObject({
+        role: 'switch',
+        name: 'Audio Help',
+        checked: true,
+        interactive: true,
+      });
+      expect(await labelPage.getByRole('switch', { name: 'Audio Help', exact: true }).count()).toBe(1);
+
+      expect(elements.find((element) => element.selector === '#contents-label-btn')).toMatchObject({
+        role: 'switch',
+        name: 'Contents mic',
+        checked: true,
+        interactive: true,
+      });
+      expect(await labelPage.getByRole('switch', { name: 'Contents mic', exact: true }).count()).toBe(1);
+
+      expect(elements.find((element) => element.selector === '#contents-ref-btn')).toMatchObject({
+        role: 'switch',
+        name: 'Contents audio Help',
+        checked: true,
+        interactive: true,
+      });
+      expect(await labelPage.getByRole('switch', { name: 'Contents audio Help', exact: true }).count()).toBe(1);
+
+      expect(elements.find((element) => element.selector === '#ancestor-hidden-btn')).toMatchObject({
+        role: 'switch',
+        name: 'Ancestor hidden',
+        checked: true,
+        interactive: true,
+      });
+      expect(await labelPage.getByRole('switch', { name: 'Ancestor hidden', exact: true }).count()).toBe(1);
+
+      expect(elements.find((element) => element.selector === '#clear-field')).toMatchObject({
+        role: 'button',
+        name: 'Clear',
+        interactive: true,
+      });
+
+      expect(elements.find((element) => element.selector === '#blank-label-btn')).toMatchObject({
+        role: 'button',
+        name: 'Fallback name',
+        interactive: true,
+      });
+
+      expect(elements.find((element) => element.name === 'Hidden trigger')).toMatchObject({
+        role: 'label',
+        interactive: true,
+      });
+    } finally {
+      await labelPage.close();
+    }
+  });
+
+  it.each([
+    ['output', '<label>Total <output id="total">42</output></label>', 'Total 42'],
+    [
+      'progress',
+      '<label>Upload progress <progress id="upload" value="3" max="10"></progress></label>',
+      'Upload progress',
+    ],
+    ['meter', '<label>Disk level <meter id="disk" value="3" max="5"></meter></label>', 'Disk level'],
+  ] as const)('keeps a label wrapping a visible %s element', async (tag, html, expectedName) => {
+    const labelPage = await context.newPage();
+    try {
+      await labelPage.setContent(`
+        ${html}
+        <label>Hidden ${tag} <${tag} style="display:none">${tag === 'output' ? '7' : ''}</${tag}></label>
+        <label for="linked-${tag}">Linked ${tag}</label>
+        <${tag} id="linked-${tag}">${tag === 'output' ? '9' : ''}</${tag}>
+      `);
+      const elements = await observeDom(labelPage);
+
+      expect(elements.find((element) => element.name === expectedName)).toMatchObject({
+        role: 'label',
+        interactive: false,
+      });
+      expect(elements.find((element) => element.name === `Hidden ${tag}`)).toMatchObject({
+        role: 'label',
+        interactive: false,
+      });
+      expect(elements.find((element) => element.name === `Linked ${tag}`)).toMatchObject({
+        role: 'label',
+        interactive: false,
+      });
+    } finally {
+      await labelPage.close();
+    }
+  });
+
+  it('preserves hidden descendants in content-visibility:hidden and visibility:collapse naming roots', async () => {
+    const hiddenRootPage = await context.newPage();
+    try {
+      await hiddenRootPage.setContent(`
+        <div style="content-visibility:hidden">
+          <label for="cv-label-btn">Microphone<span hidden> obsolete</span></label>
+          <span id="cv-ref">Help<span hidden> obsolete</span></span>
+        </div>
+        <button id="cv-label-btn" type="button" role="switch" aria-checked="true"></button>
+        <label for="cv-ref-btn">Audio <button type="button" aria-labelledby="cv-ref">?</button></label>
+        <button id="cv-ref-btn" type="button" role="switch" aria-checked="true"></button>
+
+        <label for="cv-self-btn" style="content-visibility:hidden">Direct<span hidden> obsolete</span></label>
+        <button id="cv-self-btn" type="button" role="switch" aria-checked="true"></button>
+
+        <label for="vc-label-btn" style="visibility:collapse">Speaker<span hidden> obsolete</span></label>
+        <button id="vc-label-btn" type="button" role="switch" aria-checked="true"></button>
+
+        <span id="vc-ref" style="visibility:collapse">Guide<span hidden> obsolete</span></span>
+        <label for="vc-ref-btn">Video <button type="button" aria-labelledby="vc-ref">?</button></label>
+        <button id="vc-ref-btn" type="button" role="switch" aria-checked="true"></button>
+
+        <label for="vc-desc-btn">Alerts<span style="visibility:collapse"> collapsed</span></label>
+        <button id="vc-desc-btn" type="button" role="switch" aria-checked="true"></button>
+      `);
+      const elements = await observeDom(hiddenRootPage);
+
+      for (const [selector, expected] of [
+        ['#cv-label-btn', 'Microphone obsolete'],
+        ['#cv-ref-btn', 'Audio Help obsolete'],
+        ['#cv-self-btn', 'Direct'],
+        ['#vc-label-btn', 'Speaker obsolete'],
+        ['#vc-ref-btn', 'Video Guide obsolete'],
+        ['#vc-desc-btn', 'Alerts'],
+      ] as const) {
+        expect(await hiddenRootPage.getByRole('switch', { name: expected, exact: true }).count()).toBe(1);
+        expect(elements.find((element) => element.selector === selector)?.name).toBe(expected);
+      }
+    } finally {
+      await hiddenRootPage.close();
+    }
+  });
+
+  it('preserves word boundaries at <br> inside associated button labels', async () => {
+    const breakPage = await context.newPage();
+    try {
+      await breakPage.setContent(`
+        <label for="br-explicit">Microphone<br>Hear through a microphone</label>
+        <button id="br-explicit" type="button"></button>
+        <label>Camera<br>See through a camera<button id="br-wrap" type="button"></button></label>
+        <label for="br-hidden">Audio<br hidden>Line two</label>
+        <button id="br-hidden" type="button"></button>
+        <label for="br-hidden-root" hidden>Speaker<br>Output</label>
+        <button id="br-hidden-root" type="button"></button>
+        <label for="br-named">Alerts<br aria-label="Pause">Queue</label>
+        <button id="br-named" type="button"></button>
+        <label for="br-only"><br></label>
+        <button id="br-only" type="button">Fallback label</button>
+      `);
+      const elements = await observeDom(breakPage);
+
+      for (const [selector, expected] of [
+        ['#br-explicit', 'Microphone Hear through a microphone'],
+        ['#br-wrap', 'Camera See through a camera'],
+        ['#br-hidden', 'Audio Line two'],
+        ['#br-hidden-root', 'Speaker Output'],
+        ['#br-named', 'Alerts Pause Queue'],
+      ] as const) {
+        expect(await breakPage.getByRole('button', { name: expected, exact: true }).count()).toBe(1);
+        expect(elements.find((element) => element.selector === selector)?.name).toBe(expected);
+      }
+      expect(elements.find((element) => element.selector === '#br-only')).toMatchObject({
+        role: 'button',
+        name: 'Fallback label',
+        interactive: true,
+      });
+    } finally {
+      await breakPage.close();
+    }
+  });
+
   it('reads computed accessible names and plain text without exposing hidden text', async () => {
     const snapshotPage = await context.newPage();
     try {

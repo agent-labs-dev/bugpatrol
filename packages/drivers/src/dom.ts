@@ -62,6 +62,106 @@ export async function observeDom(page: Page): Promise<UiElement[]> {
     };
 
     const trim = (value: string | null | undefined) => value?.trim().replace(/\s+/g, ' ') ?? '';
+    const SKIP_TEXT_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
+    const isAccessibilityHidden = (el: Element): boolean => {
+      for (let cur: Element | null = el; cur; ) {
+        const cs = getComputedStyle(cur);
+        if (
+          cur.hasAttribute('hidden') ||
+          cur.getAttribute('aria-hidden') === 'true' ||
+          cs.display === 'none' ||
+          (cur !== el && cs.contentVisibility === 'hidden')
+        ) {
+          return true;
+        }
+        if (cur === el && (cs.visibility === 'hidden' || cs.visibility === 'collapse')) {
+          return true;
+        }
+        const root = cur.getRootNode();
+        cur = cur.assignedSlot ?? cur.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
+      }
+      return false;
+    };
+    const accessibleText = (
+      node: Node,
+      owner: Element,
+      visited: Set<Element>,
+      opts: {
+        referencedRoot?: boolean;
+        inHiddenRoot?: boolean;
+        inLabelledBy?: boolean;
+        visibilityHidden?: boolean;
+      } = {},
+    ): string => {
+      if (node.nodeType === Node.TEXT_NODE) return opts.visibilityHidden ? '' : (node.textContent ?? '');
+      if (!(node instanceof Element)) return '';
+      if (node === owner || visited.has(node) || SKIP_TEXT_TAGS.has(node.tagName)) return '';
+      const style = getComputedStyle(node);
+      const hiddenSubtree =
+        node.hasAttribute('hidden') || node.getAttribute('aria-hidden') === 'true' || style.display === 'none';
+      const inHiddenRoot = opts.referencedRoot ? isAccessibilityHidden(node) : Boolean(opts.inHiddenRoot);
+      if (!inHiddenRoot && hiddenSubtree) {
+        return node.tagName === 'BR' ? ' ' : '';
+      }
+      const nextVisibilityHidden = inHiddenRoot
+        ? false
+        : style.visibility === 'hidden' || style.visibility === 'collapse';
+      visited.add(node);
+      let chunk = '';
+      if (!nextVisibilityHidden && !opts.inLabelledBy) {
+        const labelledByIds = node.getAttribute('aria-labelledby');
+        if (labelledByIds) {
+          const ref = trim(
+            labelledByIds
+              .split(/\s+/)
+              .map((id) => {
+                const target = document.getElementById(id);
+                return target
+                  ? accessibleText(target, owner, new Set(visited), { referencedRoot: true, inLabelledBy: true })
+                  : '';
+              })
+              .join(' '),
+          );
+          if (ref) chunk = ref;
+        }
+      }
+      if (!chunk && !nextVisibilityHidden) {
+        const ariaLabel = trim(node.getAttribute('aria-label'));
+        if (ariaLabel) chunk = ariaLabel;
+      }
+      if (!chunk) {
+        if (node instanceof HTMLImageElement && node.hasAttribute('alt') && !nextVisibilityHidden) {
+          chunk = node.alt;
+        } else {
+          chunk = Array.from(node.childNodes)
+            .map((child) =>
+              accessibleText(child, owner, visited, {
+                inHiddenRoot,
+                inLabelledBy: opts.inLabelledBy,
+                visibilityHidden: nextVisibilityHidden,
+              }),
+            )
+            .join('');
+        }
+      }
+      if (!chunk && !nextVisibilityHidden) {
+        const title = trim(node.getAttribute('title'));
+        if (title) chunk = title;
+      }
+      if (node.tagName === 'BR') {
+        return chunk ? ` ${chunk} ` : ' ';
+      }
+      const isInline =
+        style.display === 'inline' || style.display === 'contents' || style.display.startsWith('inline-');
+      return !isInline && chunk ? ` ${chunk} ` : chunk;
+    };
+    const isListedControl = (
+      el: Element | null,
+    ): el is HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement =>
+      el instanceof HTMLInputElement ||
+      el instanceof HTMLTextAreaElement ||
+      el instanceof HTMLSelectElement ||
+      el instanceof HTMLButtonElement;
     const implicitRole = (tag: string, type: string | undefined): string => {
       const roles: Record<string, string> = {
         a: 'link',
@@ -122,17 +222,22 @@ export async function observeDom(page: Page): Promise<UiElement[]> {
       const html = element as HTMLElement;
       const input = element as HTMLInputElement;
       const tag = element.tagName.toLowerCase();
+      let labelTarget: Element | null = null;
       if (tag === 'label') {
         // The control is listed in its place, unless the label stands in for
         // a hidden one, as a styled label does for a file input.
         const forId = element.getAttribute('for');
-        const control = (forId && document.getElementById(forId)) || element.querySelector('input,select,textarea');
-        if (control?.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
-          continue;
+        const candidate =
+          (forId && document.getElementById(forId)) || (element instanceof HTMLLabelElement ? element.control : null);
+        if (isListedControl(candidate)) {
+          labelTarget = candidate;
+          if (candidate.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
+            continue;
+          }
         }
       }
       const type = input.type?.toLowerCase();
-      const forControl = tag === 'label' && element.matches('label[for], label:has(input,select,textarea)');
+      const forControl = tag === 'label' && labelTarget !== null;
       const interactive = !/^h[1-6]$/.test(tag) && (tag !== 'label' || forControl);
       const role = element.getAttribute('role') || implicitRole(tag, type);
       const labelledBy = element
@@ -140,14 +245,12 @@ export async function observeDom(page: Page): Promise<UiElement[]> {
         ?.split(/\s+/)
         .map((id) => document.getElementById(id)?.textContent ?? '')
         .join(' ');
-      const isControl =
-        element instanceof HTMLInputElement ||
-        element instanceof HTMLTextAreaElement ||
-        element instanceof HTMLSelectElement;
-      const associated = isControl
-        ? Array.from(element.labels ?? [])
-            .map((label) => label.textContent ?? '')
-            .join(' ')
+      const associated = isListedControl(element)
+        ? trim(
+            Array.from(element.labels ?? [])
+              .map((label) => accessibleText(label, element, new Set(), { referencedRoot: true }))
+              .join(' '),
+          )
         : '';
       const text = trim(html.innerText || element.textContent);
       const name = trim(
