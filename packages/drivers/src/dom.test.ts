@@ -291,6 +291,44 @@ describe('DOM driver', () => {
     }
   });
 
+  it('preserves word boundaries at <br> inside associated button labels', async () => {
+    const breakPage = await context.newPage();
+    try {
+      await breakPage.setContent(`
+        <label for="br-explicit">Microphone<br>Hear through a microphone</label>
+        <button id="br-explicit" type="button"></button>
+        <label>Camera<br>See through a camera<button id="br-wrap" type="button"></button></label>
+        <label for="br-hidden">Audio<br hidden>Line two</label>
+        <button id="br-hidden" type="button"></button>
+        <label for="br-hidden-root" hidden>Speaker<br>Output</label>
+        <button id="br-hidden-root" type="button"></button>
+        <label for="br-named">Alerts<br aria-label="Pause">Queue</label>
+        <button id="br-named" type="button"></button>
+        <label for="br-only"><br></label>
+        <button id="br-only" type="button">Fallback label</button>
+      `);
+      const elements = await observeDom(breakPage);
+
+      for (const [selector, expected] of [
+        ['#br-explicit', 'Microphone Hear through a microphone'],
+        ['#br-wrap', 'Camera See through a camera'],
+        ['#br-hidden', 'Audio Line two'],
+        ['#br-hidden-root', 'Speaker Output'],
+        ['#br-named', 'Alerts Pause Queue'],
+      ] as const) {
+        expect(await breakPage.getByRole('button', { name: expected, exact: true }).count()).toBe(1);
+        expect(elements.find((element) => element.selector === selector)?.name).toBe(expected);
+      }
+      expect(elements.find((element) => element.selector === '#br-only')).toMatchObject({
+        role: 'button',
+        name: 'Fallback label',
+        interactive: true,
+      });
+    } finally {
+      await breakPage.close();
+    }
+  });
+
   it('reads computed accessible names and plain text without exposing hidden text', async () => {
     const snapshotPage = await context.newPage();
     try {

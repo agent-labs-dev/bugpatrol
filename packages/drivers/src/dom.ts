@@ -101,7 +101,7 @@ export async function observeDom(page: Page): Promise<UiElement[]> {
         node.hasAttribute('hidden') || node.getAttribute('aria-hidden') === 'true' || style.display === 'none';
       const inHiddenRoot = opts.referencedRoot ? isAccessibilityHidden(node) : Boolean(opts.inHiddenRoot);
       if (!inHiddenRoot && hiddenSubtree) {
-        return '';
+        return node.tagName === 'BR' ? ' ' : '';
       }
       const nextVisibilityHidden = inHiddenRoot
         ? false
@@ -147,6 +147,9 @@ export async function observeDom(page: Page): Promise<UiElement[]> {
       if (!chunk && !nextVisibilityHidden) {
         const title = trim(node.getAttribute('title'));
         if (title) chunk = title;
+      }
+      if (node.tagName === 'BR') {
+        return chunk ? ` ${chunk} ` : ' ';
       }
       const isInline =
         style.display === 'inline' || style.display === 'contents' || style.display.startsWith('inline-');
