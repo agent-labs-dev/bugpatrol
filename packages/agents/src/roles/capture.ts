@@ -95,6 +95,9 @@ export async function captureTargets(
   const selected = (input: Record<string, unknown>) =>
     Number.isInteger(input.target) ? targets[Number(input.target) - 1] : undefined;
   let finishTried = false;
+  let budgetExhaustedOnFinish = false;
+  let stopReason: RoleOutcome['stop'] | undefined;
+  const maxSteps = Math.max(config.fixer.retest.maxSteps, 12 * targets.length);
   /** The targets that capture_after ran for, with a file or with nothing to save. */
   const captured = new Set<CaptureTarget>();
   /** The latest replay result per routine id: a failure message, or undefined once it succeeds. */
@@ -273,19 +276,26 @@ export async function captureTargets(
     },
     {
       name: 'finish_retest',
-      description: 'Finish after capturing every target.',
+      description: 'Finish after capturing every target, or immediately when the step budget is used.',
       inputSchema: schema({ summary: string }, ['summary']),
-      async run(input) {
+      async run(input, context) {
         const missing = targets.flatMap((target, index) => (captured.has(target) ? [] : [index + 1]));
-        if (missing.length && !finishTried) {
+        if (missing.length && !finishTried && !context?.budgetExhausted) {
           finishTried = true;
           return {
             ...response(`Missing captures for target numbers: ${missing.join(', ')}. Capture them, then finish again.`),
             isError: true,
           };
         }
+        if (missing.length && context?.budgetExhausted) {
+          budgetExhaustedOnFinish = true;
+        }
         finishSummary = String(input.summary ?? '');
-        return { ...response(finishSummary), done: true };
+        const text =
+          missing.length && context?.budgetExhausted
+            ? `${finishSummary ? `${finishSummary}\n` : ''}Finished with saved captures; untested targets (step budget of ${maxSteps} steps reached): ${missing.join(', ')}.`
+            : finishSummary;
+        return { ...response(text), done: true };
       },
     },
   );
@@ -297,12 +307,13 @@ export async function captureTargets(
         system: task.system,
         prompt: task.prompt,
         tools: tools.map((tool) => stopOnCancellation(session, tool)),
-        maxSteps: Math.max(config.fixer.retest.maxSteps, 12 * targets.length),
+        maxSteps,
         budgetUsd: config.fixer.retest.budgetUsd,
         timeoutMs: config.explorer.timeoutMs,
       },
       session.emit,
     );
+    stopReason = result.stop;
     if (!finishSummary && !targets.some((target) => captured.has(target)))
       targets[0]!.capture.note = `The explorer stopped without capture_after (${result.stop}).`;
     return result;
@@ -317,10 +328,13 @@ export async function captureTargets(
         /* no screen */
       }
     }
-    for (const target of targets)
+    const hitStepBudget = budgetExhaustedOnFinish || stopReason === 'max-steps';
+    for (const [index, target] of targets.entries())
       if (!target.capture.after && !captured.has(target)) {
         target.capture.reached = false;
-        target.capture.note = 'The explorer did not reach this screen.';
+        target.capture.note = hitStepBudget
+          ? `Untested: step budget (${maxSteps} steps) expired before target ${index + 1} was captured.`
+          : 'The explorer did not reach this screen.';
       }
   }
 }

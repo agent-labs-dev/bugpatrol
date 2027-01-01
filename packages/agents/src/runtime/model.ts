@@ -341,7 +341,7 @@ export class ModelRuntime implements Runtime {
           result = { content: [{ type: 'text', text: `Error: Unknown tool ${call.name}` }], isError: true };
         } else {
           result = await Promise.race([
-            tool.run(call.input),
+            tool.run(call.input, { budgetExhausted: budget.steps >= budget.max }),
             new Promise<ToolResult>((_, reject) => {
               timer = setTimeout(() => reject(new Error('Tool timed out')), Math.max(1, deadline - Date.now()));
             }),
