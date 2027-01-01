@@ -246,4 +246,57 @@ describe('multi-target API retest step budget exhaustion (#284)', () => {
       await rm(root, { recursive: true, force: true });
     }
   }, 20_000);
+
+  it('annotates target 1 with the step-budget reason when zero capture_after calls ran and fallback snapshot was saved', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'bugpatrol-retest-budget-fallback-'));
+    const vars = new Vars();
+    const api = await startRealApiDriver(vars);
+    try {
+      const config = makeConfig(root, api.fixture.url);
+      const session = new AgentSession(root, config, vars, 'ses_budget_fallback', 'explorer', api.driver);
+      const targets = makeTargets(2);
+
+      const runtime: Runtime = {
+        label: 'cli:budget-fallback',
+        async run(task) {
+          const mcp = await serveTools(task.tools, { maxCalls: task.maxSteps });
+          const client = new Client({ name: 'test', version: '1.0.0' });
+          const transport = new StreamableHTTPClientTransport(new URL(mcp.url));
+          try {
+            await client.connect(transport);
+            for (let index = 0; index < task.maxSteps; index++) {
+              const step = await client.callTool({ name: 'request', arguments: { method: 'GET', url: '/items' } });
+              expect(step.isError).toBe(false);
+            }
+            const finished = await client.callTool({
+              name: 'finish_retest',
+              arguments: { summary: 'Budget ended before any target was captured.' },
+            });
+            expect(finished.isError).toBe(false);
+            return { stop: 'done', steps: task.maxSteps, costUsd: 0, finished: true };
+          } finally {
+            await client.close();
+            await mcp.close();
+          }
+        },
+      };
+
+      const outcome = await captureTargets(session, runtime, targets, {
+        system: '',
+        prompt: '',
+        replay: { save: false },
+      });
+
+      expect(outcome.finished).toBe(true);
+      expect(targets[0]!.capture.after).toBeDefined();
+      expect(targets.map(({ capture }) => capture.reached)).toEqual([false, false]);
+      expect(targets.map(({ capture }) => capture.note)).toEqual([
+        'Untested: step budget (24 steps) expired before target 1 was captured.',
+        'Untested: step budget (24 steps) expired before target 2 was captured.',
+      ]);
+    } finally {
+      await api.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

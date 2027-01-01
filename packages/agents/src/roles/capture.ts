@@ -329,12 +329,15 @@ export async function captureTargets(
       }
     }
     const hitStepBudget = budgetExhaustedOnFinish || stopReason === 'max-steps';
-    for (const [index, target] of targets.entries())
-      if (!target.capture.after && !captured.has(target)) {
+    for (const [index, target] of targets.entries()) {
+      if (captured.has(target)) continue;
+      if (hitStepBudget) {
         target.capture.reached = false;
-        target.capture.note = hitStepBudget
-          ? `Untested: step budget (${maxSteps} steps) expired before target ${index + 1} was captured.`
-          : 'The explorer did not reach this screen.';
+        target.capture.note = `Untested: step budget (${maxSteps} steps) expired before target ${index + 1} was captured.`;
+      } else if (!target.capture.after) {
+        target.capture.reached = false;
+        target.capture.note = 'The explorer did not reach this screen.';
       }
+    }
   }
 }
