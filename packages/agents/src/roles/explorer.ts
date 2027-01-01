@@ -104,8 +104,8 @@ export function wasBlocked(outcome: RoleOutcome): boolean {
 export function stopOnCancellation(session: AgentSession, tool: Tool): Tool {
   return {
     ...tool,
-    async run(input) {
-      const result = await tool.run(input);
+    async run(input, context) {
+      const result = await tool.run(input, context);
       return session.cancelled ? { ...result, done: true } : result;
     },
   };

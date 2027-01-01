@@ -111,7 +111,7 @@ async function callTool(
     return { content: [{ type: 'text', text: `Unknown tool ${name}` }], isError: true };
   }
   try {
-    return await tool.run(input);
+    return await tool.run(input, { budgetExhausted: budget.steps >= budget.max });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { content: [{ type: 'text', text: `Error: ${message}` }], isError: true };

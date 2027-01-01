@@ -30,6 +30,11 @@ export function handsBack(name: string): boolean {
   return name.startsWith('finish') || name === 'report_bug';
 }
 
+export type ToolContext = {
+  /** True once the step budget is used and only hand-back tools may run. */
+  budgetExhausted?: boolean;
+};
+
 /**
  * The step budget, enforced where tools are called so that no runtime can go
  * over it. A call to any tool but a hand-back one uses a step; once all are
@@ -43,7 +48,9 @@ export function useStep(name: string, tools: Tool[], budget: { steps: number; ma
   }
   const text = tools.some((tool) => tool.name === 'report_bug')
     ? 'The step budget is used. Report each bug that you found and did not report yet with report_bug, then call finish.'
-    : 'The step budget is used. Call finish now.';
+    : tools.some((tool) => tool.name === 'finish_retest')
+      ? 'The step budget is used. Call finish_retest now to hand back the captures you already saved.'
+      : 'The step budget is used. Call finish now.';
   return { content: [{ type: 'text', text }], isError: true };
 }
 
@@ -52,7 +59,7 @@ export type Tool = {
   description: string;
   /** JSON Schema for the input object. */
   inputSchema: Record<string, unknown>;
-  run(input: Record<string, unknown>): Promise<ToolResult>;
+  run(input: Record<string, unknown>, context?: ToolContext): Promise<ToolResult>;
 };
 
 export type RoleTask = {
